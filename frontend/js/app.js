@@ -1045,6 +1045,16 @@
     el('btnPause').addEventListener('click', pause);
     el('btnStop').addEventListener('click', stop);
     el('btnRecord').addEventListener('click', toggleRecord);
+    // On-screen jog buttons — the SAME nudgePlayhead() the arrow-key
+    // shortcuts call (see handleKeydown). Keyboard-only jogging was a
+    // real gap on iPad: there's no arrow-key row without an external
+    // keyboard attached, so touch users had no way to jog/scrub at all
+    // despite the keyboard shortcut existing. These give touch parity
+    // with ←/→ and Shift+←/→, always visible in the transport bar.
+    el('btnJogBack').addEventListener('click', () => nudgePlayhead(-JOG_STEP_FINE));
+    el('btnJogFwd').addEventListener('click', () => nudgePlayhead(JOG_STEP_FINE));
+    el('btnJogBackCoarse').addEventListener('click', () => nudgePlayhead(-JOG_STEP_COARSE));
+    el('btnJogFwdCoarse').addEventListener('click', () => nudgePlayhead(JOG_STEP_COARSE));
     el('mixerToggle').addEventListener('change', (e) => Mixer.setVisible(e.target.checked));
 
     el('punchInInput').addEventListener('change', applyPunchFieldsToTimeline);
