@@ -100,6 +100,24 @@ select, input {
 .status-pill.online { color: var(--ok); border-color: var(--ok); }
 .status-text { color: var(--text-dim); font-size: 12px; }
 
+/* Defense-in-depth: the status pill/label shown ON a topbar modal
+   trigger button (#midiStatus/#serialStatus/currentProjectLabel etc.,
+   via .details-summary-status) must never be allowed to grow
+   unbounded and blow out the button's/topbar's width — a long status
+   string (e.g. a verbose Web MIDI error message) previously did
+   exactly that. Truncates with an ellipsis; the FULL text is still
+   available as a tooltip (title attribute, set alongside textContent
+   in app.js) and, for MIDI specifically, in #midiStatusDetail inside
+   the MIDI modal body where there's actually room for it to wrap. */
+.details-summary-status {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  vertical-align: middle;
+}
+
 /* Floating modals (Project / MIDI setup / Service run) — replace the
    earlier inline-expanding <details> approach, which pushed the whole
    page down and still occupied topbar width even collapsed. A modal has
@@ -143,6 +161,30 @@ select, input {
    sections were) — much more comfortable to tap on a narrow screen than
    a cramped horizontal row of dropdowns/buttons. */
 .modal-dialog .project-controls > *, .modal-dialog .hw-controls > *, .modal-dialog .playback-service-panel > * { width: 100%; }
+.modal-dialog .track-edit-controls { display: flex; flex-direction: column; gap: 10px; min-width: 240px; }
+.modal-dialog .track-edit-controls input[type="text"] { width: 100%; }
+.modal-dialog .track-edit-controls input[type="color"] { width: 100%; min-height: 36px; }
+/* Tappable name/color trigger in a track head — replaces the old
+   always-visible inline text input + native color swatch (see
+   timeline.js's renderAudioTrack/renderMotionTrack and
+   openTrackEditModal()). Styled to look like a simple label, not a
+   button, so it doesn't visually compete with the Rec/Mute/collapse
+   controls next to it — but IS a real <button> underneath for free
+   keyboard/touch activation. */
+.track-name-trigger {
+  background: none;
+  border: none;
+  padding: 2px 4px;
+  flex: 1;
+  text-align: left;
+  font-size: inherit;
+  color: var(--text);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.track-name-trigger:hover { background: var(--bg3); border-radius: 3px; }
 
 #mainArea { flex: 1; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 #timelineSection { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
@@ -250,7 +292,11 @@ select, input {
   border-bottom: 1px solid var(--border);
   flex-wrap: wrap; /* on a narrow screen (iPad portrait), wrap trailing controls onto a second line instead of forcing the whole PAGE into horizontal scroll — this was the actual root cause of "elements fall outside the screen" (confirmed via direct measurement: #btnShortcuts/#mixerToggle/#btnTouchMultiSelect were being pushed ~50-100px past the viewport's right edge, dragging body.scrollWidth beyond window.innerWidth) */
 }
-#transportBar button { font-size: 16px; padding: 4px 10px; }
+/* Transport-row buttons (Play/Stop/Record/etc.) intentionally use the
+   SAME size as every other button in the app (see the base `button`
+   rule above) — no special enlargement. Consistency across the whole
+   UI, small preferred, rather than some buttons being bigger than
+   others for no functional reason. */
 #timeDisplay { font-family: monospace; font-size: 15px; margin-left: 8px; }
 #btnRecord.armed { background: var(--danger); color: #fff; }
 .punch-controls { display: flex; align-items: center; gap: 8px; margin-left: 10px; font-size: 11px; }
@@ -371,7 +417,6 @@ a { color: var(--accent); }
    layout untouched. --------------------------------------------------- */
 @media (pointer: coarse) {
   button { padding: 9px 14px; font-size: 14px; min-height: 40px; }
-  #transportBar button { padding: 10px 16px; font-size: 20px; min-width: 44px; min-height: 44px; }
   .collapse-toggle { width: 34px; min-height: 34px; font-size: 14px; }
   select, input { padding: 7px 9px; font-size: 15px; min-height: 36px; }
   input[type="checkbox"] { width: 20px; height: 20px; }

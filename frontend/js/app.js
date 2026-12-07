@@ -704,7 +704,7 @@
   // existing handleKeydown Escape case below, alongside its existing
   // clear-selection/close-point-editor behavior — Escape now has ONE
   // consistent "back out of whatever's open" meaning across the app).
-  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal'];
+  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal'];
   function openModal(id) {
     closeAllModals();
     el('modalBackdrop').style.display = 'block';
@@ -717,6 +717,14 @@
   function anyModalOpen() {
     return MODAL_IDS.some((id) => el(id).style.display !== 'none');
   }
+  // Exposed on window so timeline.js (a separate top-level <script>, not
+  // an ES module — no shared scope with this IIFE) can reuse the exact
+  // same open-one-at-a-time/backdrop/Escape-closes machinery for the
+  // track name/color edit modal (#trackEditModal, included in MODAL_IDS
+  // above) instead of duplicating it. Minimal surface: just these two
+  // functions, not the whole app.js closure.
+  window.openModal = openModal;
+  window.closeAllModals = closeAllModals;
 
   // ---- Point multi-selection toolbar (Select All / Clear selection /
   // Delete selected) — see timeline.js's selection model. Buttons live in
@@ -801,7 +809,7 @@
       }
       const inputs = await WebMidi.request();
       midiRequested = true;
-      el('midiStatus').textContent = `MIDI: ${inputs.length} input(s)`;
+      setMidiStatus(`MIDI: ${inputs.length} input(s)`);
       el('midiStatus').classList.toggle('online', inputs.length > 0);
       el('midiStatus').classList.toggle('offline', inputs.length === 0);
       // No throttling/decimation of outgoing CC messages HERE — every MIDI
@@ -828,12 +836,27 @@
         Ws.send({ type: 'midi_cc', device: msg.device, channel: msg.channel, controller: msg.controller, value: msg.value });
       });
       WebMidi.onDeviceChange((names) => {
-        el('midiStatus').textContent = `MIDI: ${names.join(', ') || 'no devices'}`;
+        setMidiStatus(`MIDI: ${names.join(', ') || 'no devices'}`);
       });
     } catch (e) {
       alert('Web MIDI request failed: ' + e.message);
-      el('midiStatus').textContent = 'MIDI: blocked/unavailable — ' + e.message;
+      setMidiStatus('MIDI: blocked/unavailable', 'MIDI: blocked/unavailable — ' + e.message);
     }
+  }
+
+  // Sets the SHORT text shown on the topbar trigger button
+  // (#midiStatus, inside #btnOpenMidiModal) plus a full-text tooltip
+  // (title attribute) as a fallback, and ALSO writes the full text into
+  // #midiStatusDetail inside the MIDI modal body, which has actual room
+  // to wrap a long message. See CSS .details-summary-status's
+  // max-width/ellipsis for the belt-and-suspenders truncation on the
+  // button itself. If 'full' is omitted, short text is used for both.
+  function setMidiStatus(shortText, full) {
+    const fullText = full || shortText;
+    el('midiStatus').textContent = shortText;
+    el('midiStatus').title = fullText;
+    const detail = el('midiStatusDetail');
+    if (detail) detail.textContent = fullText;
   }
 
   // ---- Serial ----
@@ -988,7 +1011,7 @@
 
     el('btnMidiRequest').addEventListener('click', enableWebMidi);
     el('btnMidiRescan').addEventListener('click', () => {
-      if (midiRequested) el('midiStatus').textContent = `MIDI: ${WebMidi.listInputNames().join(', ') || 'no devices'}`;
+      if (midiRequested) setMidiStatus(`MIDI: ${WebMidi.listInputNames().join(', ') || 'no devices'}`);
       else enableWebMidi();
     });
 

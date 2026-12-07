@@ -17,7 +17,9 @@
 </head>
 <body>
   <header id="topbar">
-    <div class="brand">Servo Web DAW</div>
+    <!-- Brand/title text removed per request — the topbar is tight on
+         space on narrow screens, and the app's identity doesn't need
+         restating on every load. -->
 
     <!-- Project / MIDI setup / Service-run are FLOATING MODALS, not inline
          expanding sections — a compact trigger button here opens an
@@ -70,6 +72,17 @@
 
       <button id="btnMidiRequest">Enable Web MIDI</button>
       <button id="btnMidiRescan">⟳ devices</button>
+      <!-- Full-length MIDI status/error detail lives HERE, inside the
+           modal body where there's room to wrap — NOT on the topbar
+           trigger button, which keeps a short fixed-width label
+           (#midiStatus) plus a tooltip (title attr) carrying this same
+           text as a fallback. A long error string (e.g. "MIDI: blocked/
+           unavailable — Web MIDI API not available in this browser (try
+           Chrome/Edge)") previously lived directly on the trigger
+           button's own text and visibly blew out its width, distorting
+           the whole topbar layout — see app.js's enableWebMidi() catch
+           block and README. -->
+      <div id="midiStatusDetail" class="status-text" style="word-break:break-word"></div>
     </div>
   </div>
 
@@ -79,6 +92,29 @@
       <select id="playbackServiceProjectSelect"><option value="">— project —</option></select>
       <button id="btnPlaybackServiceStart">▶ Run on device (loop)</button>
       <button id="btnPlaybackServiceStop" disabled>Stop</button>
+    </div>
+  </div>
+
+  <!-- Track name/color editor — a floating modal (same pattern as
+       Project/MIDI/Service above), opened by tapping a track's name or
+       color dot in its head (see timeline.js's openTrackEditModal()).
+       Previously name/color were edited via always-visible inline
+       inputs in the track head itself — cramped and easy to mis-tap on
+       touch, especially a tiny native color-picker swatch, and the name
+       input competed for the limited width of the (possibly collapsed)
+       track head. A modal gives both fields room to breathe and a
+       proper Apply/Cancel, consistent with the rest of the app's touch-
+       friendly editing (the point editor popover already works this
+       way, just anchored near the point rather than centered). -->
+  <div id="trackEditModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Edit track</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="track-edit-controls">
+      <label>Name <input id="teName" type="text" /></label>
+      <label>Color <input id="teColor" type="color" /></label>
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button id="teCancel" data-close-modal>Cancel</button>
+        <button id="teApply">Apply</button>
+      </div>
     </div>
   </div>
 

@@ -2335,3 +2335,98 @@ iPad-sized portrait (834×1194) and landscape (1194×834) viewports:
   (including the 4 new modal-related ones) confirmed present in the
   served HTML — zero regression from the restructure.
 
+## Track name/color editing in a floating modal
+
+Follow-up to the floating-modal work above: "when editing names or
+colors, also do it in a floating modal." Previously, a track's name was
+an always-visible inline `<input type="text">` in the track head, and
+color was a tiny native `<input type="color">` swatch inside the
+(possibly collapsed) `.track-head-extra` section — both cramped, and
+the color swatch especially easy to mis-tap on touch.
+
+Replaced both with a single tappable `.track-name-trigger` button in
+the track head (color dot + name, styled to look like a plain label
+rather than a button so it doesn't visually compete with the Rec/Mute/
+collapse controls) that opens `#trackEditModal` — a floating dialog
+with a text field for the name and a full-size color input, plus
+Apply/Cancel. Implemented in `timeline.js`'s new `openTrackEditModal
+(kind, track)`, called from both `renderAudioTrack` and
+`renderMotionTrack` (kind is `'audio'` or `'motion'`, matching
+`onChange`'s existing first argument so Apply persists through the
+exact same REST path the old inline inputs used — zero backend
+changes needed).
+
+Reuses the SAME modal machinery as Project/MIDI/Service (`openModal()`
+/`closeAllModals()` in `app.js`) rather than duplicating backdrop/
+Escape-closes logic — `app.js` now exposes those two functions on
+`window` specifically so `timeline.js` (a separate top-level `<script>`,
+not an ES module, so it has no access to app.js's IIFE scope otherwise)
+can call them. `#trackEditModal` was added to app.js's `MODAL_IDS` list,
+so Escape/backdrop-click/open-one-at-a-time all work identically to the
+other three modals for free.
+
+**Verified** end-to-end against the real live server (via a disposable
+test-port + headless-Chrome CDP session): opening the modal correctly
+prefills the current name/color; clicking Apply with changed values
+correctly updates the track head's displayed name/color dot, the
+mixer strip's label (same `Mixer.updateLabel()` sync path used by the
+earlier rename/color-sync work), AND persists server-side (confirmed
+via a fresh GET after the change, not just local state); Escape
+correctly closes it; opening the modal leaves `#timelineScroll`'s
+position/size byte-identical before and after (zero layout impact,
+same proof methodology as the other three modals).
+
+**Note on the testing process**: while verifying this, a rename test
+against the shared project store surfaced an unrelated finding — several
+motion tracks in the live `test01` project showed 0 curve points, in
+both the live file and its most recent autosave snapshot (timestamped
+before this test ran). Traced the server's `PATCH /motion-tracks/:id`
+route directly and confirmed it only ever merges `name/color/min/max/
+showAsFader/hardwareTarget/midiBinding/armed/muted` — never `curve` —
+so this testing pass could not have caused it. Flagged directly to
+Mauricio rather than silently proceeding or silently ignoring it; he
+confirmed it was expected (his own prior testing), not a bug.
+
+## Removed the "Servo Web DAW" brand text; consistent (small) button sizing everywhere
+
+Two polish requests, the second one refined mid-implementation after
+direct feedback. Removed the `.brand` `<div>Servo Web DAW</div>` from
+the topbar entirely — the page `<title>` (shown in the browser tab) is
+untouched, this only removed the on-page restatement, which wasn't
+earning its keep on an already space-constrained topbar.
+
+**First attempt** at "make Clear-punch/Shortcuts smaller" added a
+`.btn-small` class to just those two buttons, overriding
+`#transportBar`'s existing enlargement rule (`font-size: 16px; padding:
+4px 10px`, further bumped to a 44px touch-target minimum under `@media
+(pointer: coarse)`). Mauricio's direct follow-up — "be consistent with
+button sizes. small is preferred" — correctly identified this as the
+wrong fix: carving out a one-off exception for two buttons just creates
+a NEW inconsistency (two small buttons among otherwise-enlarged
+transport buttons), rather than fixing the actual inconsistency (some
+buttons being arbitrarily bigger than others with no functional reason
+for the size difference).
+
+**Actual fix**: removed `#transportBar`'s special enlargement rule
+entirely (both the desktop `font-size: 16px` override and the
+touch-specific `44px` minimum), so transport buttons (Play/Stop/Record/
+etc.) fall back to the SAME base `button` rule every other button in
+the app already uses. `.btn-small` and its class attribute on the two
+buttons were removed too — no longer needed once there's nothing to
+override. The generic `@media (pointer: coarse) { button {...} }` touch
+enlargement (a real accessibility consideration — Apple's HIG ~44px
+minimum tap target) still applies uniformly to ALL buttons, transport
+included; only the EXTRA `#transportBar`-specific enlargement on top of
+that was removed.
+
+**Verified**: `getComputedStyle()` comparison of `#btnClearPunch`,
+`#btnShortcuts`, `#btnPlay` (a transport button that previously had the
+special enlargement), and two of the newer modal-trigger buttons
+confirmed all now share the same `13px`/`4px 10px` computed size (the
+`.modal-trigger` buttons use a slightly different `12px` from their own
+unrelated layout rule, which was already consistent and untouched) —
+one uniform small baseline across the whole app, not an exception
+carved out for two buttons. Confirmed `.brand` remains completely
+absent from the served HTML; confirmed `document.title` (browser tab
+title) is unaffected.
+

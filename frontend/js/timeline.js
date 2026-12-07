@@ -780,12 +780,13 @@ const Timeline = (() => {
     head.innerHTML = `
       <div class="row">
         <button class="collapse-toggle" data-action="toggle-collapse" title="${collapsed ? 'Expand' : 'Collapse'} track controls">${collapsed ? '▸' : '▾'}</button>
-        <span class="track-color-dot" style="background:${track.color}"></span>
-        <input type="text" value="${escapeAttr(track.name)}" data-field="name" style="flex:1" />
+        <button class="track-name-trigger" data-action="edit-track" title="Edit name/color">
+          <span class="track-color-dot" style="background:${track.color}"></span>
+          ${escapeAttr(track.name)}
+        </button>
       </div>
       <div class="track-head-extra" style="${collapsed ? 'display:none' : ''}">
         <div class="row">
-          <input type="color" value="${track.color}" data-field="color" />
           <button data-action="replace">Replace file</button>
         </div>
         <div class="row" style="font-size:10px;color:#8b909c">${track.fileName ? escapeAttr(track.fileName) : '(no file)'}</div>
@@ -795,16 +796,7 @@ const Timeline = (() => {
       </div>
     `;
     head.querySelector('[data-action="toggle-collapse"]').addEventListener('click', () => toggleCollapsed(track.id));
-    head.querySelector('[data-field="name"]').addEventListener('change', (e) => {
-      track.name = e.target.value;
-      onChange('audio', track.id, { name: track.name });
-    });
-    const colorInput = head.querySelector('[data-field="color"]');
-    if (colorInput) colorInput.addEventListener('change', (e) => {
-      track.color = e.target.value;
-      onChange('audio', track.id, { color: track.color });
-      render();
-    });
+    head.querySelector('[data-action="edit-track"]').addEventListener('click', () => openTrackEditModal('audio', track));
     head.querySelector('[data-field="muted"]').addEventListener('change', (e) => {
       track.muted = e.target.checked;
       onChange('audio', track.id, { muted: track.muted });
@@ -870,8 +862,10 @@ const Timeline = (() => {
     head.innerHTML = `
       <div class="row">
         <button class="collapse-toggle" data-action="toggle-collapse" title="${collapsed ? 'Expand' : 'Collapse'} track controls">${collapsed ? '▸' : '▾'}</button>
-        <span class="track-color-dot" style="background:${track.color}"></span>
-        <input type="text" value="${escapeAttr(track.name)}" data-field="name" style="flex:1" />
+        <button class="track-name-trigger" data-action="edit-track" title="Edit name/color">
+          <span class="track-color-dot" style="background:${track.color}"></span>
+          ${escapeAttr(track.name)}
+        </button>
       </div>
       <div class="row">
         <label style="font-size:11px" title="Record-arm: include this track in the next recording pass (requires a MIDI binding too)"><input type="checkbox" data-field="armed" ${track.armed ? 'checked' : ''}/> Rec</label>
@@ -893,7 +887,6 @@ const Timeline = (() => {
       </div>
       <div class="track-head-extra" style="${collapsed ? 'display:none' : ''}">
         <div class="row">
-          <input type="color" value="${track.color}" data-field="color" />
           <input type="number" value="${track.min}" data-field="min" style="width:50px" title="min" />
           <input type="number" value="${track.max}" data-field="max" style="width:50px" title="max" />
         </div>
@@ -918,10 +911,7 @@ const Timeline = (() => {
       </div>
     `;
     head.querySelector('[data-action="toggle-collapse"]').addEventListener('click', () => toggleCollapsed(track.id));
-    head.querySelector('[data-field="name"]').addEventListener('change', (e) => {
-      track.name = e.target.value;
-      onChange('motion', track.id, { name: track.name });
-    });
+    head.querySelector('[data-action="edit-track"]').addEventListener('click', () => openTrackEditModal('motion', track));
     head.querySelector('[data-field="armed"]').addEventListener('change', (e) => {
       track.armed = e.target.checked;
       // WS FIRST, synchronously, with zero delay: this is what the
@@ -948,8 +938,6 @@ const Timeline = (() => {
       Ws.send({ type: 'set_track_flags', trackId: track.id, muted: track.muted });
       onChange('motion', track.id, { muted: track.muted });
     });
-    const colorInput = head.querySelector('[data-field="color"]');
-    if (colorInput) colorInput.addEventListener('change', (e) => { track.color = e.target.value; onChange('motion', track.id, { color: track.color }); render(); });
     const minInput = head.querySelector('[data-field="min"]');
     if (minInput) minInput.addEventListener('change', (e) => { track.min = Number(e.target.value); onChange('motion', track.id, { min: track.min }); render(); });
     const maxInput = head.querySelector('[data-field="max"]');
@@ -1294,6 +1282,41 @@ const Timeline = (() => {
       render();
     };
     document.getElementById('peClose').onclick = () => { pop.style.display = 'none'; };
+  }
+
+  // ---- Track name/color editor — floating modal, shared by audio and
+  // motion tracks (see index.html's #trackEditModal and the shared
+  // #modalBackdrop app.js's openModal()/closeAllModals() already manage
+  // for Project/MIDI/Service). Opened by tapping a track's name button
+  // in its head (renderAudioTrack/renderMotionTrack below) — replaces
+  // the old always-visible inline text input + tiny native color swatch,
+  // which were cramped and easy to mis-tap on touch, especially once a
+  // track head is collapsed to its minimum width. 'kind' is 'audio' or
+  // 'motion', matching onChange's existing first argument so Apply can
+  // persist through the exact same path the old inline inputs used. ----
+  function openTrackEditModal(kind, track) {
+    // openModal/closeAllModals are app.js globals (plain <script>, same
+    // top-level scope as Timeline — see app.js's MODAL_IDS, which
+    // includes 'trackEditModal'). Reusing them (rather than duplicating
+    // backdrop/open-one-at-a-time/Escape-closes logic here) means
+    // Escape, backdrop-click, and "only one modal open at a time" all
+    // just work for free, identically to Project/MIDI/Service.
+    openModal('trackEditModal');
+
+    const nameInput = document.getElementById('teName');
+    const colorInput = document.getElementById('teColor');
+    nameInput.value = track.name;
+    colorInput.value = track.color;
+
+    document.getElementById('teApply').onclick = () => {
+      const newName = nameInput.value.trim() || track.name;
+      const newColor = colorInput.value;
+      track.name = newName;
+      track.color = newColor;
+      onChange(kind, track.id, { name: newName, color: newColor });
+      closeAllModals();
+      render();
+    };
   }
 
   function renderMarkers(lane, track, totalWidth, kind) {
