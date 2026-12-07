@@ -11,6 +11,53 @@
   // recording pass (see Ws.on('recording_sample') below). Cleared once the
   // server's finalized/resampled result is pulled in by reloadCurvesIfRecorded.
   let livePreviewPointIds = {};
+  // ---- Real-time per-track recording-activity feedback (lightweight) ----
+  // trackId -> { count, lastValue, lastMs } for the CURRENT recording
+  // pass. Driven by 'armed' (pass starts/tracks list changes) and
+  // 'recording_sample' (per-accepted-sample) WS messages; rendered as a
+  // small dot + text readout next to each track's Rec checkbox (see
+  // timeline.js renderMotionTrack, '[data-rec-dot]'/'[data-rec-readout]').
+  // This exists specifically so a FUTURE silent-capture-failure (the same
+  // class of bug fixed in arm_record's race condition — see
+  // server/index.js) is immediately visible DURING the pass, not only
+  // discoverable afterward by inspecting the saved project.
+  let recActivity = {};
+  const REC_LIVE_HOLD_MS = 250; // dot stays 'live' this long after the last accepted sample before falling back to 'armed-idle' (pulses with activity instead of looking permanently solid)
+
+  function recDotEls(trackId) {
+    const row = document.querySelector(`.track-row.motion-track[data-track-id="${trackId}"]`);
+    if (!row) return null;
+    const dot = row.querySelector('[data-rec-dot]');
+    const readout = row.querySelector('[data-rec-readout]');
+    return dot ? { dot, readout } : null;
+  }
+
+  function renderRecActivity(trackId) {
+    const els = recDotEls(trackId);
+    if (!els) return; // row not currently in the DOM (e.g. collapsed differently) — nothing to update
+    const isArmed = transportState.recordingTracks.includes(trackId);
+    const a = recActivity[trackId];
+    if (!isArmed) {
+      els.dot.className = 'rec-activity-dot';
+      els.readout.textContent = '';
+      return;
+    }
+    const liveNow = a && a.lastMs !== undefined && (Date.now() - a.lastMs) < REC_LIVE_HOLD_MS;
+    els.dot.className = 'rec-activity-dot ' + (liveNow ? 'live' : 'armed-idle');
+    if (a && a.count > 0) {
+      els.readout.textContent = `${a.count} smp · ${a.lastValue.toFixed(1)}`;
+    } else {
+      els.readout.textContent = 'armed, waiting…';
+    }
+  }
+
+  function renderAllRecActivity() {
+    for (const trackId of Object.keys({ ...recActivity, ...Object.fromEntries(transportState.recordingTracks.map((id) => [id, true])) })) {
+      renderRecActivity(trackId);
+    }
+    // also clear the indicator for any armed track with no activity entry yet
+    for (const trackId of transportState.recordingTracks) renderRecActivity(trackId);
+  }
 
   const el = (id) => document.getElementById(id);
 
@@ -223,8 +270,26 @@
   // ---- Punch segment UI (drag-on-ruler via Timeline, or explicit numeric fields) ----
   function onPunchChange(range) {
     // range: {punchIn, punchOut} | null — reflect into the numeric fields
+    // AND into the persistent #punchStatus pill near the transport/
+    // Record button (see index.html), so an active punch range is
+    // impossible to miss regardless of timeline scroll position — this
+    // is the ONLY code path that updates #punchStatus, so it can never
+    // drift out of sync with Timeline's actual internal state: every
+    // way punchIn/punchOut change (drag on ruler, numeric fields,
+    // Clear punch button, project switch) already funnels through
+    // Timeline.notifyPunchChange() -> this callback.
     el('punchInInput').value = range ? range.punchIn.toFixed(2) : '';
     el('punchOutInput').value = range ? range.punchOut.toFixed(2) : '';
+    const pill = el('punchStatus');
+    if (range) {
+      pill.textContent = `Punch: ${range.punchIn.toFixed(1)}s–${range.punchOut.toFixed(1)}s`;
+      pill.classList.remove('offline');
+      pill.classList.add('online');
+    } else {
+      pill.textContent = 'Punch: off';
+      pill.classList.remove('online');
+      pill.classList.add('offline');
+    }
   }
 
   function applyPunchFieldsToTimeline() {
@@ -330,7 +395,25 @@
     if (recordArmed) {
       const punch = Timeline.getPunchRange();
       const preroll = Number(el('prerollInput').value) || 0;
-      const msg = { type: 'arm_record', preroll };
+      // Send the CURRENT in-memory armed+bound track ids, not just a
+      // bare 'arm_record' that makes the server re-derive armed state
+      // from its own fresh disk read. project.motionTracks[] is updated
+      // SYNCHRONOUSLY the instant a 'Rec' checkbox is toggled (see the
+      // checkbox change handler in timeline.js) — the only async part is
+      // the fire-and-forget PATCH that persists it, which has no
+      // guaranteed ordering against this Record click. Racing that PATCH
+      // against a disk-read-based arm_record silently armed FEWER tracks
+      // than the UI showed checked (confirmed via test/repro_race.js —
+      // see server/index.js's arm_record handler for the full writeup).
+      // Sending the authoritative client-side list here sidesteps the
+      // race entirely; the server still re-validates each id still
+      // exists + still has a binding against its own doc as a safety
+      // check, it just no longer uses a fresh disk read to decide WHICH
+      // tracks are armed.
+      const trackIds = (project ? project.motionTracks : [])
+        .filter((t) => t.armed && t.midiBinding)
+        .map((t) => t.id);
+      const msg = { type: 'arm_record', preroll, trackIds };
       if (punch) { msg.punchIn = punch.punchIn; msg.punchOut = punch.punchOut; }
       Ws.send(msg);
     } else {
@@ -624,6 +707,15 @@
       (livePreviewPointIds[track.id] = livePreviewPointIds[track.id] || []).push(pointId);
       const canvas = Timeline.getMotionCanvas(track.id);
       if (canvas) Timeline.drawMotionCurve(canvas, track);
+      // Real-time recording-activity feedback (see recActivity/renderRecActivity
+      // above): every ACCEPTED sample updates this track's dot/readout
+      // immediately, independent of whether the curve redraw above is
+      // visually noticeable yet at low point density.
+      const a = recActivity[msg.trackId] || (recActivity[msg.trackId] = { count: 0, lastValue: 0, lastMs: 0 });
+      a.count += 1;
+      a.lastValue = msg.v;
+      a.lastMs = Date.now();
+      renderRecActivity(msg.trackId);
     });
     Ws.on('recording_finalized', () => {
       // belt-and-suspenders: also triggered directly by reloadCurvesIfRecorded()
@@ -638,7 +730,20 @@
       transportState.recordingTracks = msg.tracks;
       if (msg.punchIn !== undefined) transportState.punchIn = msg.punchIn;
       if (msg.punchOut !== undefined) transportState.punchOut = msg.punchOut;
+      // New arming pass (or disarm): reset per-track activity counters so
+      // a previous pass's sample count doesn't linger and mislead about
+      // whether THIS pass is actually capturing anything.
+      recActivity = {};
+      renderAllRecActivity();
     });
+    // Periodic repaint so the 'live' dot state decays back to 'armed-idle'
+    // after REC_LIVE_HOLD_MS of no new accepted sample (visible pulsing
+    // with actual capture activity, not a static solid dot that can't
+    // tell "still capturing" apart from "capture silently stalled").
+    setInterval(() => {
+      if (transportState.recordingTracks.length === 0) return;
+      for (const trackId of transportState.recordingTracks) renderRecActivity(trackId);
+    }, 150);
     Ws.on('nodes', () => { /* could surface node table in UI; out of scope for this pass */ });
     // Another connected client (or this one, via its own POST response —
     // harmless no-op double-reload in that case) reverted the project to

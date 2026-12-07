@@ -123,6 +123,26 @@ select, input {
 
 .track-color-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
 
+/* Per-track live recording-activity indicator (next to the Rec
+   checkbox) — see timeline.js renderMotionTrack + app.js
+   setRecordingIndicator(). Grey/dim = not currently capturing (not
+   armed, or armed but no samples have landed yet this pass); red/glowing
+   = actively receiving accepted samples right now. Intentionally
+   lightweight: one small dot + a text readout, not a new UI panel. */
+.rec-activity-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  display: inline-block;
+  background: #444;
+  transition: background 0.1s;
+}
+.rec-activity-dot.live {
+  background: #e15555;
+  box-shadow: 0 0 4px 1px rgba(225, 85, 85, 0.8);
+}
+.rec-activity-dot.armed-idle {
+  background: #caa23a; /* armed for this pass but no sample accepted yet / gone quiet */
+}
+
 #transportBar {
   display: flex;
   align-items: center;

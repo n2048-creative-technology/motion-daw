@@ -160,7 +160,29 @@ const Timeline = (() => {
     });
   }
 
-  function setProject(p) { project = p; }
+  function setProject(p) {
+    // Switching to a different project (or loading one fresh) must not
+    // carry over a punch-in/out range left set from earlier testing on
+    // a DIFFERENT project — that range is pixel-coordinates/time-based
+    // on THIS project's timeline and has no meaning for another one.
+    // Previously `punchIn`/`punchOut` were plain module-level closure
+    // variables with no reset hook anywhere, so an active punch range
+    // from a prior project (or an earlier session on the same project)
+    // would silently persist into a brand new recording pass, scoping
+    // capture to a stale/irrelevant time window with the only
+    // indication being the small numeric fields + ruler overlay (easy
+    // to miss — see the persistent #punchStatus indicator added
+    // alongside this fix for the visibility half of this issue). Only
+    // reset when the project identity actually changes (not on e.g. a
+    // same-project reload after a recording pass finishes), so a punch
+    // range intentionally set for THIS project's current session is
+    // preserved across ordinary in-session reloads.
+    const isDifferentProject = !project || !p || project.id !== p.id;
+    project = p;
+    if (isDifferentProject && (punchIn !== null || punchOut !== null)) {
+      clearPunchRange();
+    }
+  }
   function setDuration(d) { durationSec = Math.max(10, d); render(); }
   function setPlayhead(t) {
     playheadSec = t;
@@ -467,6 +489,20 @@ const Timeline = (() => {
       <div class="row">
         <label style="font-size:11px" title="Record-arm: include this track in the next recording pass (requires a MIDI binding too)"><input type="checkbox" data-field="armed" ${track.armed ? 'checked' : ''}/> Rec</label>
         <label style="font-size:11px" title="Mute: skip this track in serial hardware output + live mixer during playback"><input type="checkbox" data-field="muted" ${track.muted ? 'checked' : ''}/> Mute</label>
+        <!-- Real-time recording-activity feedback: shows live whether
+             CAPTURE is actually happening for THIS track right now,
+             beyond just watching the curve line appear on the canvas
+             (which only visibly moves once density is high enough to
+             look continuous). Driven by app.js from the 'armed' and
+             'recording_sample' WS messages — see setRecordingIndicator()
+             there. Deliberately lightweight: a dot + tiny sample-count/
+             last-value readout, not a new UI feature. If capture is
+             ever silently broken again in the future (a new regression
+             of this same class of bug), this makes it immediately
+             visible DURING the pass instead of only discoverable by
+             checking the saved project afterward. -->
+        <span class="rec-activity-dot" data-rec-dot title="Recording activity for this track"></span>
+        <span class="rec-activity-readout" data-rec-readout style="font-size:10px;color:#8b909c"></span>
       </div>
       <div class="track-head-extra" style="${collapsed ? 'display:none' : ''}">
         <div class="row">

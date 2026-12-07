@@ -55,6 +55,14 @@
       <label>Out <input id="punchOutInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
       <label>Pre-roll (s) <input id="prerollInput" type="number" step="0.1" min="0" value="2" style="width:55px" /></label>
       <button id="btnClearPunch" title="Clear punch segment (record the whole pass, as before)">Clear punch</button>
+      <!-- Persistent, hard-to-miss punch-range status, placed right next
+           to the transport controls (not just the timeline-ruler overlay,
+           which can be scrolled out of view). Reflects Timeline's actual
+           internal punchIn/punchOut state at all times, via onPunchChange
+           — see app.js. A stale punch range left over from earlier
+           testing silently scopes recording capture to that tiny window;
+           this makes it impossible to miss that one is still active. -->
+      <span id="punchStatus" class="status-pill offline" title="Current punch-in/out recording window (off = full-pass record)">Punch: off</span>
     </span>
 
     <span class="spacer"></span>

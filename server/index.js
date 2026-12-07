@@ -761,11 +761,35 @@ function handleWsMessage(msg, ws) {
       break;
     }
     case 'arm_record': {
-      // Arm whichever motion tracks are EXPLICITLY record-armed
-      // (track.armed === true) AND currently have a MIDI-CC binding.
-      // Having a binding alone is no longer sufficient — see README
-      // "Punch recording" section for why this changed from the old
-      // "any bound track records" behavior.
+      // Arm whichever motion tracks the FRONTEND currently believes are
+      // record-armed (its in-memory project.motionTracks state, updated
+      // synchronously the instant a 'Rec' checkbox is toggled — no
+      // network round-trip involved on that side).
+      //
+      // WHY NOT "re-derive armed from a fresh disk read" (the old
+      // behavior): doing `track.armed && track.midiBinding` against
+      // currentDoc() here raced against the fire-and-forget HTTP PATCH
+      // that /motion-tracks/:id's checkbox handler sends when `armed`
+      // is flipped (app.js's onChange('motion', ...) calls
+      // Api.patchMotionTrack() but does NOT await it before the UI lets
+      // the user click Record). If arm_record's disk read landed before
+      // one or more of those PATCH writes finished, this handler would
+      // silently arm fewer tracks than the UI showed as checked — with
+      // NO error, no broadcast difference the user would notice beyond
+      // "almost nothing got recorded" after the fact. Confirmed via
+      // test/repro_race.js: firing 3 armed:true PATCHes then an
+      // immediate arm_record (near-zero delay, matching a real user's
+      // checkbox-clicks -> Record-click sequence) reproducibly armed 0
+      // of 3 tracks on every run against the old disk-read logic.
+      //
+      // FIX: trust msg.trackIds (the ids the frontend's LIVE, race-free
+      // in-memory state currently believes are armed+bound) for the ARM
+      // DECISION itself, and only consult currentDoc() as a safety
+      // check that each id still exists and still has a binding (plus
+      // to source min/max/binding for building the recorder) — never to
+      // re-derive which tracks are armed. If msg.trackIds is omitted
+      // (e.g. an older/alternate client, or a direct test harness),
+      // fall back to the previous disk-derived behavior unchanged.
       const doc = currentDoc();
       transport.activeRecorders.clear();
       // Optional punch-in/out + pre-roll, carried from the frontend's
@@ -776,8 +800,17 @@ function handleWsMessage(msg, ws) {
       transport.punchOut = typeof msg.punchOut === 'number' ? msg.punchOut : null;
       if (typeof msg.preroll === 'number' && msg.preroll >= 0) transport.preroll = msg.preroll;
       if (doc) {
-        for (const track of doc.motionTracks) {
-          if (track.armed && track.midiBinding) {
+        const useClientTrackList = Array.isArray(msg.trackIds);
+        const candidateTracks = useClientTrackList
+          ? msg.trackIds.map((id) => doc.motionTracks.find((t) => t.id === id)).filter(Boolean)
+          : doc.motionTracks.filter((t) => t.armed);
+        for (const track of candidateTracks) {
+          // Safety re-validation against the authoritative disk doc:
+          // even when trusting the client's armed-list, a track must
+          // STILL actually exist and STILL have a binding right now
+          // (e.g. it wasn't deleted or un-learned moments ago) before
+          // it's armed server-side.
+          if (track.midiBinding) {
             transport.activeRecorders.set(track.id, {
               trackId: track.id,
               binding: track.midiBinding,
