@@ -14,7 +14,9 @@
       <select id="projectSelect"><option value="">— select project —</option></select>
       <button id="btnNewProject">New</button>
       <input id="projectNameInput" placeholder="project name" style="display:none" />
-      <button id="btnSaveProject">Save</button>
+      <button id="btnSaveProject" title="Create a named snapshot of the current (already-autosaved) state">Save (snapshot)</button>
+      <button id="btnRevertProject" title="Revert live project to the last saved snapshot" disabled>Revert to snapshot</button>
+      <span id="currentProjectLabel" class="status-text" style="font-weight:600;color:var(--accent)"></span>
       <span id="projectStatus" class="status-text"></span>
     </div>
 
@@ -27,25 +29,17 @@
       <span id="midiStatus" class="status-pill offline">MIDI: not requested</span>
       <button id="btnMidiRequest">Enable Web MIDI</button>
       <button id="btnMidiRescan">⟳ devices</button>
+
+      <span class="playback-service-panel" title="Headless loop-playback: drives serial hardware from a chosen project's motion automation, looping indefinitely, independent of this editing session">
+        <select id="playbackServiceProjectSelect"><option value="">— project —</option></select>
+        <button id="btnPlaybackServiceStart">▶ Run on device (loop)</button>
+        <button id="btnPlaybackServiceStop" disabled>Stop</button>
+        <span id="playbackServiceStatus" class="status-text"></span>
+      </span>
     </div>
   </header>
 
-  <main id="mainArea">
-    <section id="timelineSection">
-      <div id="timelineToolbar">
-        <button id="btnAddAudioTrack">+ Audio track</button>
-        <button id="btnAddMotionTrack">+ Motion track</button>
-        <span class="spacer"></span>
-        <label>Zoom <input id="zoomRange" type="range" min="10" max="400" value="80" /></label>
-      </div>
-      <div id="timelineScroll">
-        <canvas id="rulerCanvas" height="28"></canvas>
-        <div id="tracksContainer"></div>
-      </div>
-    </section>
-  </main>
-
-  <footer id="transportBar">
+  <div id="transportBar">
     <button id="btnGotoStart" title="Go to start">⏮</button>
     <button id="btnPlay" title="Play">▶</button>
     <button id="btnPause" title="Pause">⏸</button>
@@ -54,9 +48,33 @@
     <button id="btnGotoEnd" title="Go to end">⏭</button>
     <span id="timeDisplay">00:00.000</span>
     <span id="transportState" class="status-text">stopped</span>
+
+    <span class="punch-controls" title="Punch-in/out recording segment: drag on the ruler, or set exact times here">
+      <label>In <input id="punchInInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
+      <label>Out <input id="punchOutInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
+      <label>Pre-roll (s) <input id="prerollInput" type="number" step="0.1" min="0" value="2" style="width:55px" /></label>
+      <button id="btnClearPunch" title="Clear punch segment (record the whole pass, as before)">Clear punch</button>
+    </span>
+
     <span class="spacer"></span>
     <label><input type="checkbox" id="mixerToggle" checked /> Mixer</label>
-  </footer>
+  </div>
+
+  <main id="mainArea">
+    <section id="timelineSection">
+      <div id="timelineToolbar">
+        <button id="btnAddAudioTrack">+ Audio track</button>
+        <button id="btnAddMotionTrack">+ Motion track</button>
+        <span class="spacer"></span>
+        <label>Zoom <input id="zoomRange" type="range" min="10" max="400" value="80" /></label>
+        <label>Row height <input id="vZoomRange" type="range" min="0.4" max="1" step="0.05" value="1" /></label>
+      </div>
+      <div id="timelineScroll">
+        <canvas id="rulerCanvas" height="28"></canvas>
+        <div id="tracksContainer"></div>
+      </div>
+    </section>
+  </main>
 
   <div id="mixerPanel" class="mixer-panel"></div>
 

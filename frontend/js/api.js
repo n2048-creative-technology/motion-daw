@@ -19,6 +19,10 @@ const Api = {
   },
   deleteProject(id) { return this._json(`/api/projects/${id}`, { method: 'DELETE' }); },
 
+  saveSnapshot(id) { return this._json(`/api/projects/${id}/snapshot`, { method: 'POST' }); },
+  snapshotStatus(id) { return this._json(`/api/projects/${id}/snapshot/status`); },
+  revertToSnapshot(id) { return this._json(`/api/projects/${id}/revert`, { method: 'POST' }); },
+
   addAudioTrack(projectId, { name, color, file }) {
     const fd = new FormData();
     if (name) fd.append('name', name);
@@ -73,4 +77,8 @@ const Api = {
     return this._json('/api/midi/learn/arm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId, trackId }) });
   },
   midiLearnCancel() { return this._json('/api/midi/learn/cancel', { method: 'POST' }); },
+
+  startPlaybackService(projectId) { return this._json('/api/playback-service/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId }) }); },
+  stopPlaybackService() { return this._json('/api/playback-service/stop', { method: 'POST' }); },
+  playbackServiceStatus() { return this._json('/api/playback-service/status'); },
 };

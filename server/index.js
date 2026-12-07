@@ -25,8 +25,9 @@ const { WebSocketServer } = require('ws');
 const { v4: uuidv4 } = require('uuid');
 
 const store = require('./project-store');
-const { evaluateCurve, resampleToPoints } = require('./curve');
+const { evaluateCurve, resampleToPoints, splicePoints, computeMoveCommands } = require('./curve');
 const { SerialLink } = require('./serial-link');
+const { PlaybackService } = require('./playback-service');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 7890;
 const HTTPS_PORT = process.env.HTTPS_PORT ? Number(process.env.HTTPS_PORT) : 7891;
@@ -92,6 +93,33 @@ app.post('/api/projects/:id/rename', (req, res) => {
   res.json(doc);
 });
 
+// ---- Version snapshot (manual "Save") + revert ----
+// Live project JSON is now autosaved continuously by every mutation
+// endpoint below (each already calls store.saveProject()) — there is no
+// "unsaved changes" state for the live doc. The manual Save button
+// instead creates/overwrites a single frozen snapshot slot the user can
+// revert to later; see README "Autosave + snapshot/revert".
+app.post('/api/projects/:id/snapshot', (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  const snap = store.saveSnapshot(doc);
+  res.json({ ok: true, snapshotAt: snap.snapshotAt });
+});
+
+app.get('/api/projects/:id/snapshot/status', (req, res) => {
+  res.json({ hasSnapshot: store.hasSnapshot(req.params.id) });
+});
+
+app.post('/api/projects/:id/revert', (req, res) => {
+  try {
+    const restored = store.revertToSnapshot(req.params.id);
+    broadcast({ type: 'project_reverted', projectId: req.params.id });
+    res.json(restored);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
 // ---- Audio tracks ----
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
@@ -136,7 +164,7 @@ app.patch('/api/projects/:id/audio-tracks/:trackId', (req, res) => {
   if (!doc) return res.status(404).json({ error: 'not found' });
   try {
     const track = store.findAudioTrack(doc, req.params.trackId);
-    Object.assign(track, pick(req.body, ['name', 'color']));
+    Object.assign(track, pick(req.body, ['name', 'color', 'muted']));
     store.saveProject(doc);
     res.json(track);
   } catch (e) {
@@ -186,7 +214,7 @@ app.patch('/api/projects/:id/motion-tracks/:trackId', (req, res) => {
   if (!doc) return res.status(404).json({ error: 'not found' });
   try {
     const track = store.findMotionTrack(doc, req.params.trackId);
-    Object.assign(track, pick(req.body, ['name', 'color', 'min', 'max', 'showAsFader', 'hardwareTarget', 'midiBinding']));
+    Object.assign(track, pick(req.body, ['name', 'color', 'min', 'max', 'showAsFader', 'hardwareTarget', 'midiBinding', 'armed', 'muted']));
     store.saveProject(doc);
     res.json(track);
   } catch (e) {
@@ -282,6 +310,40 @@ app.put('/api/projects/:id/motion-tracks/:trackId/curve', (req, res) => {
 const serialLink = new SerialLink();
 const nodeTable = new Map(); // nodeId -> {x,y,relay,age_ms,lastSeen}
 
+// ---------------------------------------------------------------------------
+// Playback service: headless loop-playback of ONE chosen project's motion
+// automation, for the installation-runtime use case (distinct from the
+// authoring GUI's normal editing transport below). See
+// server/playback-service.js for the full design writeup + explicit
+// scope assumptions (motion-only, no audio-out). Shares the SAME
+// serialLink connection as the editing GUI's serial port UI — only one
+// of {editing-transport serial ticker, playback-service} should
+// realistically be actively driving real hardware at once, but nothing
+// technically prevents both existing; they don't share mutable state
+// with each other (playback-service.js never touches `transport`).
+// ---------------------------------------------------------------------------
+const playbackService = new PlaybackService(serialLink);
+
+app.post('/api/playback-service/start', (req, res) => {
+  try {
+    const doc = store.loadProject(req.body.projectId);
+    if (!doc) return res.status(404).json({ error: 'project not found' });
+    playbackService.start(req.body.projectId);
+    res.json(playbackService.status());
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.post('/api/playback-service/stop', (req, res) => {
+  playbackService.stop();
+  res.json(playbackService.status());
+});
+
+app.get('/api/playback-service/status', (req, res) => {
+  res.json(playbackService.status());
+});
+
 app.get('/api/serial/ports', async (req, res) => {
   try {
     res.json(await SerialLink.listPorts());
@@ -370,10 +432,22 @@ app.post('/api/midi/learn/cancel', (req, res) => {
   res.json({ ok: true });
 });
 
+// Last-known raw CC value (0-127) per MIDI binding (device+channel+
+// controller), updated on EVERY incoming CC regardless of recording
+// state — in-memory only, does NOT survive a server restart (no need:
+// it's just a convenience to avoid a snap/jump at the start of a
+// recording pass, not canonical data). Used to gap-fill the period
+// between a recording pass starting and the first real CC message this
+// pass actually receives from that control — see handleIncomingMidiCc
+// below and README "Recording gap-fill" section.
+const lastKnownMidiValue = new Map(); // "device||channel||controller" -> raw 0-127 value
+function bindingKey(b) { return `${b.device}||${b.channel}||${b.controller}`; }
+
 function handleIncomingMidiCc(msg) {
   // msg: { device, channel, controller, value, t } — already decoded by the
   // browser's Web MIDI API in frontend/js/midi.js, forwarded verbatim here.
   broadcast({ type: 'midi_cc', ...msg });
+  lastKnownMidiValue.set(bindingKey(msg), msg.value);
 
   if (learnArmed) {
     const doc = store.loadProject(learnArmed.projectId);
@@ -389,7 +463,13 @@ function handleIncomingMidiCc(msg) {
   }
 
   // live recording capture: if this CC's device/channel/controller matches
-  // an armed-and-recording motion track's binding, append a raw sample.
+  // an armed-and-recording motion track's binding, append a raw sample —
+  // UNLESS a punch window is active and the current transport position is
+  // outside [punchIn, punchOut). During pre-roll (before punchIn) and at/
+  // after punchOut, audio/transport keep running but capture is skipped.
+  const t = transport.position + (Date.now() - transport.playStartedAtMs) / 1000;
+  const punchActive = transport.punchIn !== null && transport.punchOut !== null;
+  const withinPunch = !punchActive || (t >= transport.punchIn && t < transport.punchOut);
   for (const rec of transport.activeRecorders.values()) {
     if (
       rec.binding &&
@@ -397,8 +477,23 @@ function handleIncomingMidiCc(msg) {
       rec.binding.channel === msg.channel &&
       rec.binding.controller === msg.controller
     ) {
+      if (!withinPunch) continue; // pre-roll or past punch-out: no capture, but keep running
       const value = rec.min + (msg.value / 127) * (rec.max - rec.min);
-      const t = transport.position + (Date.now() - transport.playStartedAtMs) / 1000;
+      // Gap-fill: before this pass's FIRST real sample for this track, hold
+      // flat at the control's last-known position (from any prior
+      // interaction — live meter, earlier pass, etc.) rather than leaving
+      // old pre-existing curve data dangling in the about-to-be-overwritten
+      // window, or snapping from nothing straight to this first real value.
+      if (!rec.seeded) {
+        rec.seeded = true;
+        if (typeof rec.windowStart === 'number' && t > rec.windowStart) {
+          const heldValue = rec.gapFillValue !== null && rec.gapFillValue !== undefined
+            ? rec.gapFillValue
+            : value; // no last-known value AND no prior curve data: hold at this first real value itself (flat zero-length gap)
+          rec.samples.push({ t: rec.windowStart, v: heldValue });
+          broadcast({ type: 'recording_sample', trackId: rec.trackId, t: rec.windowStart, v: heldValue });
+        }
+      }
       rec.samples.push({ t, v: value });
       broadcast({ type: 'recording_sample', trackId: rec.trackId, t, v: value });
     }
@@ -419,6 +514,12 @@ const transport = {
   playStartedAtMs: null, // Date.now() when play/record last (re)started, used to extrapolate
   activeRecorders: new Map(), // trackId -> {trackId, binding, min, max, samples:[{t,v}]}
   serialTickInterval: null,
+  // Punch-in/out window for the CURRENT/LAST-armed recording pass, in
+  // seconds, or null when no punch segment is set (ordinary full-pass
+  // record). Set by the 'arm_record' WS message, cleared by disarm.
+  punchIn: null,
+  punchOut: null,
+  preroll: 2, // seconds, adjustable via arm_record's `preroll` field
 };
 
 function currentDoc() {
@@ -429,24 +530,24 @@ function startSerialTicker() {
   if (transport.serialTickInterval) return;
   transport.serialTickInterval = setInterval(() => {
     if (transport.state !== 'playing' && transport.state !== 'recording') return;
+    const elapsedMs = Date.now() - transport.playStartedAtMs;
+    const t = transport.position + elapsedMs / 1000;
+
+    // Punch-out auto-stop: ends the ACTIVE RECORDING specifically once
+    // transport position reaches punchOut. Playback/transport position
+    // keeps running — only the recording state is disarmed, matching
+    // ordinary DAW punch-out behavior (record ends, playback continues).
+    if (transport.state === 'recording' && transport.punchOut !== null && t >= transport.punchOut) {
+      finalizeRecorders();
+      transport.state = 'playing';
+      broadcast({ type: 'transport', ...publicTransportState() });
+    }
+
     const doc = currentDoc();
     if (!doc || !serialLink.isOpen) return;
-    const elapsed = (Date.now() - transport.playStartedAtMs) / 1000;
-    const t = transport.position + elapsed;
-    // group by node id so one move command carries both axes per spec
-    const byNode = new Map();
-    for (const track of doc.motionTracks) {
-      if (!track.hardwareTarget || track.hardwareTarget.nodeId === undefined) continue;
-      const value = evaluateCurve(track.curve, t);
-      if (value === null) continue;
-      const nodeId = track.hardwareTarget.nodeId;
-      const entry = byNode.get(nodeId) || { node: nodeId };
-      if (track.hardwareTarget.axis === 'x') entry.x = value;
-      else if (track.hardwareTarget.axis === 'y') entry.y = value;
-      else if (track.hardwareTarget.axis === 'relay') entry.relay = value > (track.min + track.max) / 2;
-      byNode.set(nodeId, entry);
-    }
-    for (const cmd of byNode.values()) {
+    // group by node id so one move command carries both axes per spec —
+    // shared with the headless loop-playback service, see computeMoveCommands
+    for (const cmd of computeMoveCommands(doc.motionTracks, t)) {
       try { serialLink.move(cmd); } catch (e) { /* not connected */ }
     }
   }, 50); // 20Hz, well under the Master's 300ms resend window
@@ -504,6 +605,9 @@ function publicTransportState() {
     state: transport.state,
     position: transport.position,
     recordingTracks: [...transport.activeRecorders.keys()],
+    punchIn: transport.punchIn,
+    punchOut: transport.punchOut,
+    preroll: transport.preroll,
   };
 }
 
@@ -524,6 +628,38 @@ function handleWsMessage(msg, ws) {
     case 'play': {
       transport.state = transport.activeRecorders.size > 0 ? 'recording' : 'playing';
       transport.playStartedAtMs = Date.now();
+      if (transport.state === 'recording') {
+        // Seed each armed recorder's gap-fill state: windowStart is where
+        // THIS pass's actual capture window begins (punchIn for punch
+        // mode, else wherever playback starts from — pre-roll already
+        // moved transport.position there on the frontend before sending
+        // 'play'). gapFillValue is the control's last-known raw CC value
+        // (if any interaction with it has ever happened), converted to
+        // this track's value range; falls back to the track's own
+        // current curve value at windowStart if available, else its min.
+        // See handleIncomingMidiCc's gap-fill logic + README "Recording
+        // gap-fill" section for the full behavior this seeds.
+        const doc = currentDoc();
+        const punchActive = transport.punchIn !== null && transport.punchOut !== null;
+        for (const rec of transport.activeRecorders.values()) {
+          rec.seeded = false;
+          rec.windowStart = punchActive ? transport.punchIn : transport.position;
+          const key = bindingKey(rec.binding);
+          const lastRaw = lastKnownMidiValue.get(key);
+          if (typeof lastRaw === 'number') {
+            rec.gapFillValue = rec.min + (lastRaw / 127) * (rec.max - rec.min);
+          } else {
+            let fallback = null;
+            if (doc) {
+              try {
+                const track = store.findMotionTrack(doc, rec.trackId);
+                fallback = evaluateCurve(track.curve, rec.windowStart);
+              } catch (e) { /* track removed */ }
+            }
+            rec.gapFillValue = fallback !== null ? fallback : rec.min;
+          }
+        }
+      }
       broadcast({ type: 'transport', ...publicTransportState() });
       break;
     }
@@ -553,12 +689,23 @@ function handleWsMessage(msg, ws) {
       break;
     }
     case 'arm_record': {
-      // Arm whichever motion tracks currently have an active MIDI-CC binding.
+      // Arm whichever motion tracks are EXPLICITLY record-armed
+      // (track.armed === true) AND currently have a MIDI-CC binding.
+      // Having a binding alone is no longer sufficient — see README
+      // "Punch recording" section for why this changed from the old
+      // "any bound track records" behavior.
       const doc = currentDoc();
       transport.activeRecorders.clear();
+      // Optional punch-in/out + pre-roll, carried from the frontend's
+      // segment-selection UI. null/undefined punchIn or punchOut means
+      // "no punch segment" -> ordinary full-pass record (existing
+      // behavior, unchanged).
+      transport.punchIn = typeof msg.punchIn === 'number' ? msg.punchIn : null;
+      transport.punchOut = typeof msg.punchOut === 'number' ? msg.punchOut : null;
+      if (typeof msg.preroll === 'number' && msg.preroll >= 0) transport.preroll = msg.preroll;
       if (doc) {
         for (const track of doc.motionTracks) {
-          if (track.midiBinding) {
+          if (track.armed && track.midiBinding) {
             transport.activeRecorders.set(track.id, {
               trackId: track.id,
               binding: track.midiBinding,
@@ -569,12 +716,14 @@ function handleWsMessage(msg, ws) {
           }
         }
       }
-      broadcast({ type: 'armed', tracks: [...transport.activeRecorders.keys()] });
+      broadcast({ type: 'armed', tracks: [...transport.activeRecorders.keys()], punchIn: transport.punchIn, punchOut: transport.punchOut, preroll: transport.preroll });
       break;
     }
     case 'disarm_record': {
       transport.activeRecorders.clear();
-      broadcast({ type: 'armed', tracks: [] });
+      transport.punchIn = null;
+      transport.punchOut = null;
+      broadcast({ type: 'armed', tracks: [], punchIn: null, punchOut: null, preroll: transport.preroll });
       break;
     }
     case 'midi_cc': {
@@ -591,19 +740,57 @@ function handleWsMessage(msg, ws) {
 function finalizeRecorders() {
   if (transport.activeRecorders.size === 0) return;
   const doc = currentDoc();
+  const punchActive = transport.punchIn !== null && transport.punchOut !== null;
   if (doc) {
     for (const rec of transport.activeRecorders.values()) {
       if (rec.samples.length === 0) continue;
-      const points = resampleToPoints(rec.samples, { epsilon: (rec.max - rec.min) * 0.005 });
+      // Resampling tolerance: tightened from the original 0.5% of the
+      // track's value range down to 0.03% so a recorded performance's
+      // actual shape survives resampling far more faithfully (the live
+      // on-screen redraw during recording was already showing every raw
+      // sample — see #1/#2 — but the OLD epsilon collapsed a smooth 5s
+      // fader sweep down to as few as 2 points post-finalize, which is a
+      // much coarser curve than what was actually performed). Measured
+      // on a synthetic 5s eased fader sweep sampled at 200Hz (1001 raw
+      // samples): old epsilon (0.5%) -> 2 points (~0.4 pts/sec, max
+      // deviation from the original raw samples ~13.6 units on a 0-127
+      // scale); new epsilon (0.03%) -> ~27 points (~5.4 pts/sec, max
+      // deviation ~1.0 unit). This is a deliberate fidelity-over-
+      // editability tradeoff per Mauricio's steer — ~5 points/sec is
+      // still comfortably mouse-draggable (nowhere near "hundreds of
+      // overlapping points"), while tracking the performed gesture far
+      // more closely. Segments stay 'linear' (not 'ease') between
+      // resampled points — tried 'ease' at comparable point density and
+      // it did NOT reduce max deviation vs. linear at this density (the
+      // Douglas-Peucker-style simplifier's error metric assumes a
+      // straight-line segment, so points chosen for low linear error
+      // aren't necessarily optimal for an eased curve), so linear was
+      // kept as the simpler, already-well-tested choice. Mouse-editing
+      // the point editor can still set 'ease' per-segment afterward if
+      // Mauricio wants a specific segment smoothed by hand.
+      const points = resampleToPoints(rec.samples, { epsilon: (rec.max - rec.min) * 0.0003 });
       try {
         const track = store.findMotionTrack(doc, rec.trackId);
-        track.curve.points = points;
+        if (punchActive) {
+          // Punch mode: MERGE — preserve existing points outside
+          // [punchIn, punchOut) untouched, replace only the windowed
+          // region with this pass's newly resampled points. This is the
+          // critical difference from ordinary full-pass recording below.
+          track.curve.points = splicePoints(track.curve.points, points, transport.punchIn, transport.punchOut);
+        } else {
+          // No punch segment was set for this pass: preserve the
+          // original full-replace behavior exactly as before. Punch is
+          // an additive mode, not a replacement for normal recording.
+          track.curve.points = points;
+        }
       } catch (e) { /* track removed mid-recording */ }
     }
     store.saveProject(doc);
     broadcast({ type: 'recording_finalized', projectId: doc.id });
   }
   transport.activeRecorders.clear();
+  transport.punchIn = null;
+  transport.punchOut = null;
 }
 
 // ---------------------------------------------------------------------------

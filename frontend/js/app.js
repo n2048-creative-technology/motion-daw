@@ -3,10 +3,14 @@
 // playhead + mixer live values.
 (function () {
   let project = null;
-  let transportState = { state: 'stopped', position: 0, recordingTracks: [] };
+  let transportState = { state: 'stopped', position: 0, recordingTracks: [], punchIn: null, punchOut: null, preroll: 2 };
   let learnArmedTrackId = null;
   let midiRequested = false;
   let rafId = null;
+  // trackId -> Set of live-preview point ids injected during the current
+  // recording pass (see Ws.on('recording_sample') below). Cleared once the
+  // server's finalized/resampled result is pulled in by reloadCurvesIfRecorded.
+  let livePreviewPointIds = {};
 
   const el = (id) => document.getElementById(id);
 
@@ -44,13 +48,18 @@
     el('projectSelect').value = id;
     Ws.send({ type: 'select_project', projectId: id });
     await loadAudioBuffers();
+    // apply persisted per-track audio mute to the (just-loaded) AudioEngine buffers
+    for (const track of project.audioTracks) AudioEngine.setMuted(track.id, !!track.muted);
     Timeline.setProject(project);
     Timeline.setDuration(Math.max(AudioEngine.longestDuration(), maxCurveTime() + 5, 60));
     Timeline.render();
     Mixer.render(project);
     Mixer.setVisible(el('mixerToggle').checked);
     el('projectStatus').textContent = `loaded: ${project.name}`;
+    el('currentProjectLabel').textContent = `Project: ${project.name}`;
     updateAddMotionTrackButton();
+    livePreviewPointIds = {};
+    await refreshSnapshotStatus();
   }
 
   function maxCurveTime() {
@@ -82,10 +91,37 @@
   }
 
   async function saveProject() {
+    // "Save" is now a NAMED VERSION SNAPSHOT, not a persist — the live
+    // project state is already continuously autosaved by every
+    // individual mutation (see onTimelineChange: every edit calls its
+    // own Api.* persist immediately). This button freezes a copy of the
+    // CURRENT (already-saved) state that "Revert to snapshot" can later
+    // restore, discarding anything that autosaved after this click.
     if (!project) return;
-    await Api.saveProject(project);
-    el('projectStatus').textContent = `saved: ${project.name} @ ${new Date().toLocaleTimeString()}`;
+    const res = await Api.saveSnapshot(project.id);
+    el('projectStatus').textContent = `snapshot saved: ${project.name} @ ${new Date().toLocaleTimeString()}`;
+    el('currentProjectLabel').textContent = `Project: ${project.name}`;
+    el('btnRevertProject').disabled = false;
+    el('btnRevertProject').title = `Revert to the snapshot saved at ${res.snapshotAt}`;
     await refreshProjectList();
+  }
+
+  async function revertProject() {
+    if (!project) return;
+    if (!confirm('Revert this project to the last saved snapshot? All autosaved changes since then will be discarded.')) return;
+    const restored = await Api.revertToSnapshot(project.id);
+    // Reload exactly as if the project had just been opened, so every
+    // view (timeline, mixer, audio buffers) reflects the restored state.
+    await loadProject(restored.id);
+    el('projectStatus').textContent = `reverted to snapshot: ${project.name} @ ${new Date().toLocaleTimeString()}`;
+  }
+
+  async function refreshSnapshotStatus() {
+    if (!project) { el('btnRevertProject').disabled = true; return; }
+    try {
+      const status = await Api.snapshotStatus(project.id);
+      el('btnRevertProject').disabled = !status.hasSnapshot;
+    } catch (e) { /* non-fatal */ }
   }
 
   // ---- Timeline change handler: persist edits via REST, keep local doc in sync ----
@@ -95,6 +131,7 @@
       switch (kind) {
         case 'audio':
           await Api.patchAudioTrack(project.id, trackId, data);
+          if (data.muted !== undefined) AudioEngine.setMuted(trackId, data.muted);
           break;
         case 'audio-marker-add': {
           const marker = await Api.addAudioMarker(project.id, trackId, data.time, data.label);
@@ -104,7 +141,15 @@
         }
         case 'motion':
           await Api.patchMotionTrack(project.id, trackId, data);
-          if (data.showAsFader !== undefined) Mixer.render(project);
+          if (data.name !== undefined || data.color !== undefined) {
+            // keep the mixer strip's label/color in sync immediately,
+            // without requiring a reload — current fader value/position
+            // is untouched by this, only the label text/color. Generalized
+            // to any track-head field that affects mixer presentation
+            // (name OR color), not name-only.
+            const track = project.motionTracks.find((t) => t.id === trackId);
+            if (track) Mixer.updateLabel(trackId, track.name, track.color);
+          }
           break;
         case 'motion-delete':
           await Api.deleteMotionTrack(project.id, trackId);
@@ -146,6 +191,25 @@
     Ws.send({ type: 'pause', position: t }); // stay paused/stopped at new position
   }
 
+  // ---- Punch segment UI (drag-on-ruler via Timeline, or explicit numeric fields) ----
+  function onPunchChange(range) {
+    // range: {punchIn, punchOut} | null — reflect into the numeric fields
+    el('punchInInput').value = range ? range.punchIn.toFixed(2) : '';
+    el('punchOutInput').value = range ? range.punchOut.toFixed(2) : '';
+  }
+
+  function applyPunchFieldsToTimeline() {
+    const inVal = el('punchInInput').value;
+    const outVal = el('punchOutInput').value;
+    if (inVal === '' || outVal === '') {
+      Timeline.clearPunchRange();
+      return;
+    }
+    const t0 = Math.max(0, Number(inVal));
+    const t1 = Math.max(t0, Number(outVal));
+    Timeline.setPunchRange(t0, t1);
+  }
+
   // ---- Transport ----
   function setPosition(t) {
     transportState.position = t;
@@ -160,8 +224,21 @@
   }
 
   function play() {
-    AudioEngine.play(transportState.position);
-    Ws.send({ type: 'transport_position', position: transportState.position });
+    // Punch pre-roll: if a punch segment is active AND we're about to
+    // record, start playback from (punchIn - preroll) clamped to >= 0,
+    // NOT from wherever the playhead currently sits — gives the performer
+    // a lead-in before the actual punch-in point. Only applies when
+    // Record is armed; a plain Play with a punch segment set but Record
+    // not armed just plays from the current position as usual.
+    const punch = Timeline.getPunchRange();
+    let startPos = transportState.position;
+    if (recordArmed && punch) {
+      const preroll = Number(el('prerollInput').value) || 0;
+      startPos = Math.max(0, punch.punchIn - preroll);
+      setPosition(startPos);
+    }
+    AudioEngine.play(startPos);
+    Ws.send({ type: 'transport_position', position: startPos });
     Ws.send({ type: 'play' });
     transportState.state = 'playing';
     startRaf();
@@ -190,13 +267,17 @@
 
   async function reloadCurvesIfRecorded() {
     if (transportState.recordingTracks.length === 0) return;
-    // backend resampled + saved the recorded pass; pull fresh project data
-    // for the recorded tracks so the mouse-point-editor sees the result.
+    // backend resampled + (merged, if punch mode) + saved the recorded
+    // pass; pull fresh project data for the recorded tracks so the
+    // mouse-point-editor sees the result, and drop any transient live-
+    // preview points we injected locally during the pass (see
+    // Ws.on('recording_sample') below) so nothing stale lingers.
     const fresh = await Api.getProject(project.id);
     for (const freshTrack of fresh.motionTracks) {
       const local = project.motionTracks.find((t) => t.id === freshTrack.id);
       if (local) local.curve = freshTrack.curve;
     }
+    livePreviewPointIds = {};
     Timeline.render();
     disarmRecord();
   }
@@ -218,7 +299,11 @@
     recordArmed = !recordArmed;
     el('btnRecord').classList.toggle('armed', recordArmed);
     if (recordArmed) {
-      Ws.send({ type: 'arm_record' });
+      const punch = Timeline.getPunchRange();
+      const preroll = Number(el('prerollInput').value) || 0;
+      const msg = { type: 'arm_record', preroll };
+      if (punch) { msg.punchIn = punch.punchIn; msg.punchOut = punch.punchOut; }
+      Ws.send(msg);
     } else {
       disarmRecord();
     }
@@ -237,6 +322,7 @@
       // live mixer values from curve playback (for tracks not currently being recorded)
       for (const track of project.motionTracks) {
         if (!track.showAsFader) continue;
+        if (track.muted) continue; // muted motion tracks: inert, skip live mixer display too
         if (transportState.recordingTracks.includes(track.id)) continue; // live MIDI feed drives this one instead
         const v = evaluateCurve(track.curve, pos);
         if (v !== null) Mixer.setValue(track.id, v, track.min, track.max);
@@ -272,6 +358,14 @@
       el('midiStatus').textContent = `MIDI: ${inputs.length} input(s)`;
       el('midiStatus').classList.toggle('online', inputs.length > 0);
       el('midiStatus').classList.toggle('offline', inputs.length === 0);
+      // No throttling/decimation of outgoing CC messages here — every
+      // MIDI message the browser receives is forwarded immediately over
+      // WS as its own 'midi_cc' message (see midi.js's handleMessage,
+      // which calls listeners synchronously per onmidimessage event, and
+      // Ws.send() here, which does a direct socket.send() with no queue/
+      // batching). The real-world capture rate ceiling is the hardware's
+      // own message rate, not anything in this pipeline. See README
+      // "Sample rate" section for the full verification writeup.
       WebMidi.onCc((msg) => {
         Ws.send({ type: 'midi_cc', device: msg.device, channel: msg.channel, controller: msg.controller, value: msg.value });
       });
@@ -290,6 +384,48 @@
     const sel = el('serialPortSelect');
     sel.innerHTML = ports.map((p) => `<option value="${p.path}">${p.path}${p.manufacturer ? ' (' + p.manufacturer + ')' : ''}</option>`).join('')
       || '<option value="">(no ports found)</option>';
+  }
+
+  // ---- Playback service (headless loop-playback for the installation-
+  // runtime use case; see server/playback-service.js) ----
+  async function refreshPlaybackServiceProjectList() {
+    const list = await Api.listProjects();
+    const sel = el('playbackServiceProjectSelect');
+    const current = sel.value;
+    sel.innerHTML = '<option value="">— project —</option>' +
+      list.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join('');
+    if (current) sel.value = current;
+  }
+
+  async function startPlaybackService() {
+    const pid = el('playbackServiceProjectSelect').value;
+    if (!pid) { alert('Select a project to run on device first'); return; }
+    try {
+      await Api.startPlaybackService(pid);
+      await refreshPlaybackServiceStatus();
+    } catch (e) { alert('Failed to start playback service: ' + e.message); }
+  }
+
+  async function stopPlaybackService() {
+    await Api.stopPlaybackService();
+    await refreshPlaybackServiceStatus();
+  }
+
+  function formatElapsed(ms) {
+    const s = Math.floor(ms / 1000);
+    const m = Math.floor(s / 60);
+    return `${m}:${String(s % 60).padStart(2, '0')}`;
+  }
+
+  async function refreshPlaybackServiceStatus() {
+    try {
+      const status = await Api.playbackServiceStatus();
+      el('btnPlaybackServiceStart').disabled = status.running;
+      el('btnPlaybackServiceStop').disabled = !status.running;
+      el('playbackServiceStatus').textContent = status.running
+        ? `looping "${status.projectName}" — pos ${status.position.toFixed(1)}s/${status.durationSec.toFixed(1)}s, loop #${status.loopCount}, up ${formatElapsed(status.elapsedMs)}`
+        : 'not running';
+    } catch (e) { /* non-fatal */ }
   }
 
   async function toggleSerialConnect() {
@@ -351,6 +487,7 @@
   function wireUi() {
     el('btnNewProject').addEventListener('click', createNewProject);
     el('btnSaveProject').addEventListener('click', saveProject);
+    el('btnRevertProject').addEventListener('click', revertProject);
     el('projectSelect').addEventListener('change', (e) => { if (e.target.value) loadProject(e.target.value); });
 
     el('btnAddAudioTrack').addEventListener('click', () => {
@@ -382,6 +519,14 @@
     el('btnRecord').addEventListener('click', toggleRecord);
     el('mixerToggle').addEventListener('change', (e) => Mixer.setVisible(e.target.checked));
 
+    el('punchInInput').addEventListener('change', applyPunchFieldsToTimeline);
+    el('punchOutInput').addEventListener('change', applyPunchFieldsToTimeline);
+    el('btnClearPunch').addEventListener('click', () => {
+      Timeline.clearPunchRange();
+      el('punchInInput').value = '';
+      el('punchOutInput').value = '';
+    });
+
     el('btnMidiRequest').addEventListener('click', enableWebMidi);
     el('btnMidiRescan').addEventListener('click', () => {
       if (midiRequested) el('midiStatus').textContent = `MIDI: ${WebMidi.listInputNames().join(', ') || 'no devices'}`;
@@ -390,6 +535,8 @@
 
     el('btnSerialRefresh').addEventListener('click', refreshSerialPorts);
     el('btnSerialConnect').addEventListener('click', toggleSerialConnect);
+    el('btnPlaybackServiceStart').addEventListener('click', startPlaybackService);
+    el('btnPlaybackServiceStop').addEventListener('click', stopPlaybackService);
 
     Ws.on('transport', (msg) => { transportState = msg; });
     Ws.on('midi_learned', (msg) => {
@@ -405,6 +552,7 @@
       // live meter feedback for the currently-recording track(s) bound to this CC
       if (!project) return;
       for (const track of project.motionTracks) {
+        if (track.muted) continue; // muted: don't show live value even if bound/recording
         if (track.midiBinding && track.midiBinding.device === msg.device &&
             track.midiBinding.channel === msg.channel && track.midiBinding.controller === msg.controller) {
           if (track.showAsFader) {
@@ -414,10 +562,66 @@
         }
       }
     });
-    Ws.on('armed', (msg) => { transportState.recordingTracks = msg.tracks; });
+    // Live automation curve redraw during recording: the backend already
+    // broadcasts one 'recording_sample' message per captured sample (see
+    // handleIncomingMidiCc in server/index.js) — this was previously
+    // unhandled on the frontend, which is why the timeline only ever
+    // updated after Stop/Pause. We push each sample into that track's
+    // local curve.points as a 'live_'-prefixed point (NOT persisted to
+    // the server — the server's finalizeRecorders() already handles the
+    // real resampled persistence on stop/pause) and redraw just that
+    // track's canvas, not a full Timeline.render(), to keep this cheap
+    // even at high MIDI message rates.
+    Ws.on('recording_sample', (msg) => {
+      if (!project) return;
+      const track = project.motionTracks.find((t) => t.id === msg.trackId);
+      if (!track) return;
+      const pointId = 'live_' + Math.random().toString(36).slice(2);
+      track.curve.points.push({ id: pointId, t: msg.t, v: msg.v, interp: track.curve.defaultInterp || 'linear' });
+      track.curve.points.sort((a, b) => a.t - b.t);
+      (livePreviewPointIds[track.id] = livePreviewPointIds[track.id] || []).push(pointId);
+      const canvas = Timeline.getMotionCanvas(track.id);
+      if (canvas) Timeline.drawMotionCurve(canvas, track);
+    });
+    Ws.on('recording_finalized', () => {
+      // belt-and-suspenders: also triggered directly by reloadCurvesIfRecorded()
+      // on Stop/Pause, but if punch-out auto-stopped the recording while
+      // Play/Record kept running (no explicit Stop/Pause from the user),
+      // this is the only signal we get — pull the merged/resampled result
+      // and drop any lingering live-preview points.
+      if (!project) return;
+      reloadCurvesIfRecorded_punchSafe();
+    });
+    Ws.on('armed', (msg) => {
+      transportState.recordingTracks = msg.tracks;
+      if (msg.punchIn !== undefined) transportState.punchIn = msg.punchIn;
+      if (msg.punchOut !== undefined) transportState.punchOut = msg.punchOut;
+    });
     Ws.on('nodes', () => { /* could surface node table in UI; out of scope for this pass */ });
+    // Another connected client (or this one, via its own POST response —
+    // harmless no-op double-reload in that case) reverted the project to
+    // its snapshot; reload so this client's view matches the new live state.
+    Ws.on('project_reverted', (msg) => {
+      if (!project || msg.projectId !== project.id) return;
+      loadProject(project.id);
+    });
 
-    Timeline.init({ getProject: () => project, changeCb: onTimelineChange, seekCb: onSeek });
+    Timeline.init({ getProject: () => project, changeCb: onTimelineChange, seekCb: onSeek, punchChangeCb: onPunchChange });
+  }
+
+  // Same as reloadCurvesIfRecorded() but safe to call even when the
+  // frontend's own transportState.recordingTracks may already be stale
+  // (e.g. punch-out auto-stopped recording server-side while transport
+  // kept playing — the frontend never called pause()/stop() itself).
+  async function reloadCurvesIfRecorded_punchSafe() {
+    const fresh = await Api.getProject(project.id);
+    for (const freshTrack of fresh.motionTracks) {
+      const local = project.motionTracks.find((t) => t.id === freshTrack.id);
+      if (local) local.curve = freshTrack.curve;
+    }
+    livePreviewPointIds = {};
+    Timeline.render();
+    disarmRecord();
   }
 
   async function init() {

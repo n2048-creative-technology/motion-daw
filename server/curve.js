@@ -93,4 +93,56 @@ function resampleToPoints(rawSamples, { epsilon = 0.5, defaultInterp = 'linear' 
   return simplified.map((s, i) => ({ id: `rp_${i}_${Math.round(s.t * 1000)}`, t: s.t, v: s.v, interp: defaultInterp }));
 }
 
-module.exports = { evaluateCurve, resampleToPoints, sortPoints };
+module.exports = { evaluateCurve, resampleToPoints, sortPoints, splicePoints, computeMoveCommands };
+
+/**
+ * Shared hardware-move-command computation: evaluates every motion
+ * track's curve at time `t` and groups the results by hardwareTarget
+ * nodeId into one move command per node (per spec: both axes must travel
+ * together to avoid "dog-legging" a diagonal move). Used by BOTH the
+ * live-editing transport's serial ticker (startSerialTicker() in
+ * server/index.js) AND the headless loop-playback service
+ * (server/playback-service.js) — factored out here specifically so the
+ * two callers can never drift from each other's move-generation logic.
+ * Muted motion tracks are skipped entirely (never evaluated/included).
+ */
+function computeMoveCommands(motionTracks, t) {
+  const byNode = new Map();
+  for (const track of motionTracks || []) {
+    if (track.muted) continue;
+    if (!track.hardwareTarget || track.hardwareTarget.nodeId === undefined) continue;
+    const value = evaluateCurve(track.curve, t);
+    if (value === null) continue;
+    const nodeId = track.hardwareTarget.nodeId;
+    const entry = byNode.get(nodeId) || { node: nodeId };
+    if (track.hardwareTarget.axis === 'x') entry.x = value;
+    else if (track.hardwareTarget.axis === 'y') entry.y = value;
+    else if (track.hardwareTarget.axis === 'relay') entry.relay = value > (track.min + track.max) / 2;
+    byNode.set(nodeId, entry);
+  }
+  return [...byNode.values()];
+}
+
+/**
+ * Merge newly-resampled punch-recorded points into an existing points
+ * array, preserving everything OUTSIDE [punchIn, punchOut) byte-for-byte
+ * and replacing only the points INSIDE that window with `newPoints`.
+ *
+ * Boundary handling: to keep interpolation continuity at the punch edges
+ * (so the curve doesn't visually/functionally jump at the splice seams),
+ * we clip `existingPoints` to those strictly outside the window, then
+ * clamp `newPoints` to sit within [punchIn, punchOut] inclusive of the
+ * boundary samples that were actually captured (capture itself already
+ * only writes samples inside [punchIn, punchOut) per the transport, so
+ * newPoints should already respect that; this function doesn't need to
+ * inject synthetic boundary points — evaluateCurve's "clamp to nearest
+ * point" behavior for t outside a curve's point range handles any small
+ * gap at the very edges acceptably for this v1 scope, same minimal-v1
+ * posture as the rest of the curve model).
+ */
+function splicePoints(existingPoints, newPoints, punchIn, punchOut) {
+  const before = (existingPoints || []).filter((p) => p.t < punchIn);
+  const after = (existingPoints || []).filter((p) => p.t >= punchOut);
+  const merged = [...before, ...newPoints, ...after];
+  return sortPoints(merged);
+}

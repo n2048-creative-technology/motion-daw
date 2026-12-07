@@ -12,33 +12,124 @@
 //     numeric entry + interp selection + delete.
 //   - No bezier handles / curve-shape-per-point beyond the 3 interp modes —
 //     documented as the v1 scope boundary.
+//
+// Vertical zoom: a second, independent zoom axis (horizontal zoom already
+// existed via #zoomRange -> pxPerSec). #vZoomRange scales per-track ROW
+// HEIGHT only (not any canvas content/resolution meaning, just how tall
+// each lane+head renders), so up to 16 rows (8 audio + 8 motion) can be
+// seen at once without scrolling. Transient UI state, not persisted.
+//
+// Punch-in/out segment selection: drag on the ruler to select a time
+// range, which becomes the active punch window (shown as a shaded overlay
+// on the ruler + all lanes). This is transient UI state communicated to
+// app.js via the onPunchChange callback; app.js owns sending it to the
+// backend on Record.
 const Timeline = (() => {
   const PX_PER_SEC_DEFAULT = 80;
   let pxPerSec = PX_PER_SEC_DEFAULT;
   let durationSec = 60;
   let playheadSec = 0;
 
+  // ---- vertical zoom ----
+  const BASE_AUDIO_H = 90;
+  const BASE_MOTION_H = 110;
+  const MIN_ROW_H = 45; // below this, track-head controls start overlapping/clipping
+  const COLLAPSED_ROW_H_FRACTION = 0.4; // collapsed lane height, as a fraction of the expanded height at the SAME vertical zoom level
+  const MIN_COLLAPSED_ROW_H = 26; // floor so the waveform/curve strip stays minimally legible even collapsed
+  let vZoomFactor = 1.0; // 1.0 = today's default sizes; smaller = more rows visible
+
+  // Lane (and row) height is the product of TWO independent axes:
+  //   - vertical zoom (vZoomFactor): scales the base height continuously
+  //   - collapsed/expanded (per-track): when collapsed, further shrinks
+  //     that zoomed height down to COLLAPSED_ROW_H_FRACTION of it, so a
+  //     collapsed track at a given zoom level is always shorter than an
+  //     expanded one at that same zoom level, composing rather than
+  //     fighting with the zoom slider.
+  function audioLaneHeight(collapsed) {
+    const expanded = Math.max(MIN_ROW_H, Math.round(BASE_AUDIO_H * vZoomFactor));
+    return collapsed ? Math.max(MIN_COLLAPSED_ROW_H, Math.round(expanded * COLLAPSED_ROW_H_FRACTION)) : expanded;
+  }
+  function motionLaneHeight(collapsed) {
+    const expanded = Math.max(MIN_ROW_H, Math.round(BASE_MOTION_H * vZoomFactor));
+    return collapsed ? Math.max(MIN_COLLAPSED_ROW_H, Math.round(expanded * COLLAPSED_ROW_H_FRACTION)) : expanded;
+  }
+  // head content scale: below ~70% zoom, shrink font/padding/gap so the
+  // name/color/min-max/learn/fader/hwtarget/delete rows don't overflow an
+  // illegibly-short header — degrade gracefully rather than clip.
+  function headScale() { return Math.max(0.65, Math.min(1, vZoomFactor)); }
+
   let project = null; // current project doc (mutated locally, persisted via API calls from app.js)
   let onChange = null; // callback(trackType, trackId) when user edits something -> app.js persists + syncs
   let onSeek = null; // callback(timeSec) when user clicks ruler/marker to seek
+  let onPunchChange = null; // callback({punchIn, punchOut}|null) when user drag-selects a segment on the ruler
   let draggingPoint = null; // {trackId, pointId}
   let liveValues = {}; // trackId -> current live value (recording / playback) for mixer sync (handled in app.js, not here)
+
+  // ---- per-track collapse/expand (independent of vertical zoom) ----
+  // Transient UI state, not persisted to project JSON — same treatment as
+  // horizontal/vertical zoom. Collapsed = true means "collapsed" (hide the
+  // full control set, show only name+color+Rec/Mute). Default: collapsed,
+  // per the request to save vertical space by default. Keyed by trackId.
+  const collapsedTracks = new Set();
+  function isCollapsed(trackId) { return collapsedTracks.has(trackId); }
+  function toggleCollapsed(trackId) {
+    if (collapsedTracks.has(trackId)) collapsedTracks.delete(trackId);
+    else collapsedTracks.add(trackId);
+    render();
+  }
+
+  let punchIn = null, punchOut = null; // seconds, null = no segment selected
+  let rulerDrag = null; // {startX} while dragging a new selection on the ruler
 
   const container = () => document.getElementById('tracksContainer');
   const rulerCanvas = () => document.getElementById('rulerCanvas');
 
-  function init({ getProject, changeCb, seekCb }) {
+  function init({ getProject, changeCb, seekCb, punchChangeCb }) {
     onChange = changeCb;
     onSeek = seekCb;
+    onPunchChange = punchChangeCb || null;
     document.getElementById('zoomRange').addEventListener('input', (e) => {
       pxPerSec = Number(e.target.value);
       render();
     });
-    rulerCanvas().addEventListener('click', (e) => {
+    const vZoom = document.getElementById('vZoomRange');
+    if (vZoom) {
+      vZoom.addEventListener('input', (e) => {
+        vZoomFactor = Number(e.target.value);
+        render();
+      });
+    }
+
+    // Ruler click = seek (unchanged); ruler drag = select a punch segment.
+    // A plain click (no movement) still seeks, matching prior behavior.
+    rulerCanvas().addEventListener('mousedown', (e) => {
       const rect = rulerCanvas().getBoundingClientRect();
       const x = e.clientX - rect.left + container().parentElement.scrollLeft;
-      const t = x / pxPerSec;
-      if (onSeek) onSeek(Math.max(0, t));
+      rulerDrag = { startX: x, moved: false };
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!rulerDrag) return;
+      const rect = rulerCanvas().getBoundingClientRect();
+      const x = e.clientX - rect.left + container().parentElement.scrollLeft;
+      if (Math.abs(x - rulerDrag.startX) > 3) rulerDrag.moved = true;
+      if (rulerDrag.moved) {
+        const t0 = Math.max(0, xToTime(Math.min(rulerDrag.startX, x)));
+        const t1 = Math.max(0, xToTime(Math.max(rulerDrag.startX, x)));
+        setPunchRange(t0, t1, { fromDrag: true });
+      }
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (!rulerDrag) return;
+      if (!rulerDrag.moved) {
+        // plain click: seek, same as before
+        const rect = rulerCanvas().getBoundingClientRect();
+        const x = e.clientX - rect.left + container().parentElement.scrollLeft;
+        const t = xToTime(x);
+        if (onSeek) onSeek(Math.max(0, t));
+      } else {
+        notifyPunchChange();
+      }
+      rulerDrag = null;
     });
   }
 
@@ -48,6 +139,28 @@ const Timeline = (() => {
     playheadSec = t;
     drawRuler();
     drawAllPlayheads();
+  }
+
+  // ---- punch segment (set programmatically, e.g. from numeric fields near transport, or by drag above) ----
+  function setPunchRange(t0, t1, opts) {
+    punchIn = t0;
+    punchOut = t1;
+    drawRuler();
+    drawAllPunchOverlays();
+    if (!(opts && opts.fromDrag)) notifyPunchChange();
+  }
+  function clearPunchRange() {
+    punchIn = null;
+    punchOut = null;
+    drawRuler();
+    drawAllPunchOverlays();
+    notifyPunchChange();
+  }
+  function getPunchRange() {
+    return punchIn !== null && punchOut !== null ? { punchIn, punchOut } : null;
+  }
+  function notifyPunchChange() {
+    if (onPunchChange) onPunchChange(getPunchRange());
   }
 
   function timeToX(t) { return t * pxPerSec; }
@@ -64,6 +177,7 @@ const Timeline = (() => {
     project.motionTracks.forEach((track) => container().appendChild(renderMotionTrack(track, totalWidth)));
 
     drawRuler();
+    drawAllPunchOverlays();
   }
 
   function drawRuler() {
@@ -73,6 +187,13 @@ const Timeline = (() => {
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = '#1c1f26';
     ctx.fillRect(0, 0, w, h);
+
+    // punch segment shading on the ruler itself
+    if (punchIn !== null && punchOut !== null) {
+      ctx.fillStyle = 'rgba(225, 85, 85, 0.25)';
+      ctx.fillRect(timeToX(punchIn), 0, timeToX(punchOut) - timeToX(punchIn), h);
+    }
+
     ctx.strokeStyle = '#444';
     ctx.fillStyle = '#8b909c';
     ctx.font = '10px monospace';
@@ -107,35 +228,67 @@ const Timeline = (() => {
     });
   }
 
+  function drawAllPunchOverlays() {
+    document.querySelectorAll('.punch-overlay').forEach((el) => {
+      if (punchIn === null || punchOut === null) {
+        el.style.display = 'none';
+        return;
+      }
+      el.style.display = 'block';
+      el.style.left = timeToX(punchIn) + 'px';
+      el.style.width = Math.max(0, timeToX(punchOut) - timeToX(punchIn)) + 'px';
+    });
+  }
+
   // ---- Audio track row ----
   function renderAudioTrack(track, totalWidth) {
     const row = document.createElement('div');
     row.className = 'track-row audio-track';
     row.dataset.trackId = track.id;
 
+    const headH = audioLaneHeight();
+    const scale = headScale();
+    const collapsed = isCollapsed(track.id);
+
     const head = document.createElement('div');
-    head.className = 'track-head';
+    head.className = 'track-head' + (collapsed ? ' collapsed' : '');
+    head.style.fontSize = (11 * scale) + 'px';
+    head.style.gap = Math.max(2, 4 * scale) + 'px';
+    head.style.padding = `${Math.max(2, 6 * scale)}px ${Math.max(2, 8 * scale)}px`;
     head.innerHTML = `
       <div class="row">
+        <button class="collapse-toggle" data-action="toggle-collapse" title="${collapsed ? 'Expand' : 'Collapse'} track controls">${collapsed ? '▸' : '▾'}</button>
         <span class="track-color-dot" style="background:${track.color}"></span>
         <input type="text" value="${escapeAttr(track.name)}" data-field="name" style="flex:1" />
       </div>
-      <div class="row">
-        <input type="color" value="${track.color}" data-field="color" />
-        <button data-action="replace">Replace file</button>
+      <div class="track-head-extra" style="${collapsed ? 'display:none' : ''}">
+        <div class="row">
+          <input type="color" value="${track.color}" data-field="color" />
+          <button data-action="replace">Replace file</button>
+        </div>
+        <div class="row" style="font-size:10px;color:#8b909c">${track.fileName ? escapeAttr(track.fileName) : '(no file)'}</div>
       </div>
-      <div class="row" style="font-size:10px;color:#8b909c">${track.fileName ? escapeAttr(track.fileName) : '(no file)'}</div>
+      <div class="row">
+        <label style="font-size:11px" title="Mute: excludes this track from Web Audio playback"><input type="checkbox" data-field="muted" ${track.muted ? 'checked' : ''}/> Mute</label>
+      </div>
     `;
+    head.querySelector('[data-action="toggle-collapse"]').addEventListener('click', () => toggleCollapsed(track.id));
     head.querySelector('[data-field="name"]').addEventListener('change', (e) => {
       track.name = e.target.value;
       onChange('audio', track.id, { name: track.name });
     });
-    head.querySelector('[data-field="color"]').addEventListener('change', (e) => {
+    const colorInput = head.querySelector('[data-field="color"]');
+    if (colorInput) colorInput.addEventListener('change', (e) => {
       track.color = e.target.value;
       onChange('audio', track.id, { color: track.color });
       render();
     });
-    head.querySelector('[data-action="replace"]').addEventListener('click', () => {
+    head.querySelector('[data-field="muted"]').addEventListener('change', (e) => {
+      track.muted = e.target.checked;
+      onChange('audio', track.id, { muted: track.muted });
+    });
+    const replaceBtn = head.querySelector('[data-action="replace"]');
+    if (replaceBtn) replaceBtn.addEventListener('click', () => {
       window.__replaceAudioTrackId = track.id;
       document.getElementById('audioFileInput').click();
     });
@@ -143,11 +296,14 @@ const Timeline = (() => {
     const lane = document.createElement('div');
     lane.className = 'track-lane';
     lane.style.width = totalWidth + 'px';
+    lane.style.height = headH + 'px';
 
     const canvas = document.createElement('canvas');
     canvas.width = totalWidth;
-    canvas.height = 90;
+    canvas.height = headH;
     lane.appendChild(canvas);
+
+    lane.appendChild(makePunchOverlay());
 
     const playheadEl = document.createElement('div');
     playheadEl.className = 'lane-playhead';
@@ -157,7 +313,7 @@ const Timeline = (() => {
     renderMarkers(lane, track, totalWidth, 'audio');
 
     if (track._peaks) {
-      Waveform.draw(canvas.getContext('2d'), track._peaks, totalWidth, 90, track.color);
+      Waveform.draw(canvas.getContext('2d'), track._peaks, totalWidth, headH, track.color);
     }
 
     lane.addEventListener('dblclick', (e) => {
@@ -179,72 +335,102 @@ const Timeline = (() => {
     row.className = 'track-row motion-track';
     row.dataset.trackId = track.id;
 
+    const headH = motionLaneHeight();
+    const scale = headScale();
+    const collapsed = isCollapsed(track.id);
+
     const head = document.createElement('div');
-    head.className = 'track-head';
+    head.className = 'track-head' + (collapsed ? ' collapsed' : '');
+    head.style.fontSize = (11 * scale) + 'px';
+    head.style.gap = Math.max(2, 4 * scale) + 'px';
+    head.style.padding = `${Math.max(2, 6 * scale)}px ${Math.max(2, 8 * scale)}px`;
     const bindingText = track.midiBinding
       ? `${track.midiBinding.device} ch${track.midiBinding.channel} CC${track.midiBinding.controller}`
       : '(unbound)';
     head.innerHTML = `
       <div class="row">
+        <button class="collapse-toggle" data-action="toggle-collapse" title="${collapsed ? 'Expand' : 'Collapse'} track controls">${collapsed ? '▸' : '▾'}</button>
         <span class="track-color-dot" style="background:${track.color}"></span>
         <input type="text" value="${escapeAttr(track.name)}" data-field="name" style="flex:1" />
       </div>
       <div class="row">
-        <input type="color" value="${track.color}" data-field="color" />
-        <input type="number" value="${track.min}" data-field="min" style="width:50px" title="min" />
-        <input type="number" value="${track.max}" data-field="max" style="width:50px" title="max" />
+        <label style="font-size:11px" title="Record-arm: include this track in the next recording pass (requires a MIDI binding too)"><input type="checkbox" data-field="armed" ${track.armed ? 'checked' : ''}/> Rec</label>
+        <label style="font-size:11px" title="Mute: skip this track in serial hardware output + live mixer during playback"><input type="checkbox" data-field="muted" ${track.muted ? 'checked' : ''}/> Mute</label>
       </div>
-      <div class="row">
-        <button class="learn-btn" data-action="learn">Learn MIDI</button>
-        <label style="font-size:11px"><input type="checkbox" data-field="showAsFader" ${track.showAsFader ? 'checked' : ''}/> Fader</label>
-      </div>
-      <div class="row" style="font-size:10px;color:#8b909c">${escapeAttr(bindingText)}</div>
-      <div class="row">
-        <select data-field="hwNode" style="width:50px" title="Node id (hardware target)">
-          <option value="">–</option>
-          ${[0,1,2,3,4,5,6,7,8].map((n) => `<option value="${n}" ${track.hardwareTarget && track.hardwareTarget.nodeId === n ? 'selected' : ''}>${n}</option>`).join('')}
-        </select>
-        <select data-field="hwAxis" style="width:60px">
-          <option value="x" ${track.hardwareTarget && track.hardwareTarget.axis === 'x' ? 'selected' : ''}>x</option>
-          <option value="y" ${track.hardwareTarget && track.hardwareTarget.axis === 'y' ? 'selected' : ''}>y</option>
-          <option value="relay" ${track.hardwareTarget && track.hardwareTarget.axis === 'relay' ? 'selected' : ''}>relay</option>
-        </select>
-      </div>
-      <div class="row">
-        <button data-action="delete" style="font-size:11px;color:#e15555">Delete track</button>
+      <div class="track-head-extra" style="${collapsed ? 'display:none' : ''}">
+        <div class="row">
+          <input type="color" value="${track.color}" data-field="color" />
+          <input type="number" value="${track.min}" data-field="min" style="width:50px" title="min" />
+          <input type="number" value="${track.max}" data-field="max" style="width:50px" title="max" />
+        </div>
+        <div class="row">
+          <button class="learn-btn" data-action="learn">Learn MIDI</button>
+        </div>
+        <div class="row" style="font-size:10px;color:#8b909c">${escapeAttr(bindingText)}</div>
+        <div class="row">
+          <select data-field="hwNode" style="width:50px" title="Node id (hardware target)">
+            <option value="">–</option>
+            ${[0,1,2,3,4,5,6,7,8].map((n) => `<option value="${n}" ${track.hardwareTarget && track.hardwareTarget.nodeId === n ? 'selected' : ''}>${n}</option>`).join('')}
+          </select>
+          <select data-field="hwAxis" style="width:60px">
+            <option value="x" ${track.hardwareTarget && track.hardwareTarget.axis === 'x' ? 'selected' : ''}>x</option>
+            <option value="y" ${track.hardwareTarget && track.hardwareTarget.axis === 'y' ? 'selected' : ''}>y</option>
+            <option value="relay" ${track.hardwareTarget && track.hardwareTarget.axis === 'relay' ? 'selected' : ''}>relay</option>
+          </select>
+        </div>
+        <div class="row">
+          <button data-action="delete" style="font-size:11px;color:#e15555">Delete track</button>
+        </div>
       </div>
     `;
-    head.querySelector('[data-field="name"]').addEventListener('change', (e) => { track.name = e.target.value; onChange('motion', track.id, { name: track.name }); });
-    head.querySelector('[data-field="color"]').addEventListener('change', (e) => { track.color = e.target.value; onChange('motion', track.id, { color: track.color }); render(); });
-    head.querySelector('[data-field="min"]').addEventListener('change', (e) => { track.min = Number(e.target.value); onChange('motion', track.id, { min: track.min }); render(); });
-    head.querySelector('[data-field="max"]').addEventListener('change', (e) => { track.max = Number(e.target.value); onChange('motion', track.id, { max: track.max }); render(); });
-    head.querySelector('[data-field="showAsFader"]').addEventListener('change', (e) => { track.showAsFader = e.target.checked; onChange('motion', track.id, { showAsFader: track.showAsFader }); });
-    head.querySelector('[data-action="learn"]').addEventListener('click', (e) => {
+    head.querySelector('[data-action="toggle-collapse"]').addEventListener('click', () => toggleCollapsed(track.id));
+    head.querySelector('[data-field="name"]').addEventListener('change', (e) => {
+      track.name = e.target.value;
+      onChange('motion', track.id, { name: track.name });
+    });
+    head.querySelector('[data-field="armed"]').addEventListener('change', (e) => { track.armed = e.target.checked; onChange('motion', track.id, { armed: track.armed }); });
+    head.querySelector('[data-field="muted"]').addEventListener('change', (e) => { track.muted = e.target.checked; onChange('motion', track.id, { muted: track.muted }); });
+    const colorInput = head.querySelector('[data-field="color"]');
+    if (colorInput) colorInput.addEventListener('change', (e) => { track.color = e.target.value; onChange('motion', track.id, { color: track.color }); render(); });
+    const minInput = head.querySelector('[data-field="min"]');
+    if (minInput) minInput.addEventListener('change', (e) => { track.min = Number(e.target.value); onChange('motion', track.id, { min: track.min }); render(); });
+    const maxInput = head.querySelector('[data-field="max"]');
+    if (maxInput) maxInput.addEventListener('change', (e) => { track.max = Number(e.target.value); onChange('motion', track.id, { max: track.max }); render(); });
+    const learnBtn = head.querySelector('[data-action="learn"]');
+    if (learnBtn) learnBtn.addEventListener('click', (e) => {
       onChange('midi-learn-arm', track.id, {});
       e.target.classList.add('learning');
       e.target.textContent = 'Move a control…';
     });
-    head.querySelector('[data-action="delete"]').addEventListener('click', () => {
+    const deleteBtn = head.querySelector('[data-action="delete"]');
+    if (deleteBtn) deleteBtn.addEventListener('click', () => {
       if (confirm(`Delete motion track "${track.name}"?`)) onChange('motion-delete', track.id, {});
     });
-    const updateHwTarget = () => {
-      const nodeVal = head.querySelector('[data-field="hwNode"]').value;
-      const axis = head.querySelector('[data-field="hwAxis"]').value;
-      const hardwareTarget = nodeVal === '' ? null : { nodeId: Number(nodeVal), axis };
-      track.hardwareTarget = hardwareTarget;
-      onChange('motion', track.id, { hardwareTarget });
-    };
-    head.querySelector('[data-field="hwNode"]').addEventListener('change', updateHwTarget);
-    head.querySelector('[data-field="hwAxis"]').addEventListener('change', updateHwTarget);
+    const hwNodeSel = head.querySelector('[data-field="hwNode"]');
+    const hwAxisSel = head.querySelector('[data-field="hwAxis"]');
+    if (hwNodeSel && hwAxisSel) {
+      const updateHwTarget = () => {
+        const nodeVal = hwNodeSel.value;
+        const axis = hwAxisSel.value;
+        const hardwareTarget = nodeVal === '' ? null : { nodeId: Number(nodeVal), axis };
+        track.hardwareTarget = hardwareTarget;
+        onChange('motion', track.id, { hardwareTarget });
+      };
+      hwNodeSel.addEventListener('change', updateHwTarget);
+      hwAxisSel.addEventListener('change', updateHwTarget);
+    }
 
     const lane = document.createElement('div');
     lane.className = 'track-lane';
     lane.style.width = totalWidth + 'px';
+    lane.style.height = headH + 'px';
 
     const canvas = document.createElement('canvas');
     canvas.width = totalWidth;
-    canvas.height = 110;
+    canvas.height = headH;
     lane.appendChild(canvas);
+
+    lane.appendChild(makePunchOverlay());
 
     const playheadEl = document.createElement('div');
     playheadEl.className = 'lane-playhead';
@@ -258,6 +444,13 @@ const Timeline = (() => {
     row.appendChild(head);
     row.appendChild(lane);
     return row;
+  }
+
+  function makePunchOverlay() {
+    const el = document.createElement('div');
+    el.className = 'punch-overlay';
+    el.style.cssText = 'position:absolute;top:0;bottom:0;background:rgba(225,85,85,0.12);border-left:1px dashed #e15555;border-right:1px dashed #e15555;pointer-events:none;display:none;';
+    return el;
   }
 
   function valueToY(v, track, height) {
@@ -432,10 +625,21 @@ const Timeline = (() => {
     return String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
   }
 
+  // Find a motion track's row canvas by trackId, for cheap single-track
+  // live redraw during recording (app.js calls this per recording_sample
+  // instead of a full render()).
+  function getMotionCanvas(trackId) {
+    const row = container().querySelector(`.track-row.motion-track[data-track-id="${trackId}"]`);
+    return row ? row.querySelector('canvas') : null;
+  }
+
   function liveUpdateMotionValue(trackId, value) {
     // called by app.js during playback/recording to repaint the playhead
     // marker position live; full curve redraw happens on render().
   }
 
-  return { init, setProject, setDuration, setPlayhead, render, drawMotionCurve };
+  return {
+    init, setProject, setDuration, setPlayhead, render, drawMotionCurve,
+    getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange,
+  };
 })();
