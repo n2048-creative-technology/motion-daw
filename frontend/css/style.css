@@ -12,6 +12,28 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 13px; }
+/* 100dvh (dynamic viewport height) over the 100% above wherever supported:
+   on mobile Safari/Chrome, 100% (effectively 100vh) is measured against the
+   LARGEST possible viewport (address bar hidden), not the current one — on
+   rotation, or whenever the browser chrome is shown/hidden, the PAGE can
+   become taller than the actual visible screen for a moment. Combined with
+   `overflow: hidden` below (so the page itself never scrolls — only
+   #timelineScroll does, internally), this is what actually keeps the mixer
+   panel pinned to the bottom of the VISIBLE screen at all times: #mainArea's
+   flex:1 absorbs any height difference and scrolls its own content, rather
+   than the whole page growing and pushing #mixerPanel (flex:none, last in
+   the body's column) below the fold. Falls back silently to the 100% above
+   on any browser without dvh support (plain `height: 100%` already works
+   correctly there, this is additive, not a replacement). */
+html, body { height: 100dvh; }
+/* The page itself must never scroll — every scrollable area in this app
+   (#timelineScroll, .mixer-panel's horizontal overflow) manages its OWN
+   internal scrolling. Without this, content that's momentarily taller than
+   the viewport (e.g. right after an orientation change, before layout
+   settles) scrolls the WHOLE page instead of just #timelineScroll — which
+   is exactly what could carry the mixer panel below the visible screen
+   instead of keeping it pinned at the bottom via the flex layout below. */
+body { overflow: hidden; }
 body { display: flex; flex-direction: column; }
 /* iOS Safari fix: `manipulation` disables the native double-tap-to-zoom
    gesture everywhere in the app (it still allows ordinary pan/pinch),
@@ -72,6 +94,43 @@ select, input {
 .status-pill.offline { color: var(--text-dim); }
 .status-pill.online { color: var(--ok); border-color: var(--ok); }
 .status-text { color: var(--text-dim); font-size: 12px; }
+
+/* Collapsible topbar sections (Project / MIDI setup / Service run) — see
+   index.html. Native <details>/<summary>, styled to match the rest of the
+   dark theme and sit inline in the topbar's flex row rather than looking
+   like a block-level native disclosure widget. */
+.topbar-details { border: 1px solid var(--border); border-radius: 4px; background: var(--bg3); }
+.topbar-details > summary {
+  list-style: none; /* hide the default triangle marker, replaced by ::before below so its rotation/spacing is fully controllable */
+  cursor: pointer;
+  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  user-select: none;
+}
+.topbar-details > summary::-webkit-details-marker { display: none; } /* Safari-specific equivalent of list-style:none above */
+.topbar-details > summary::before {
+  content: '▸';
+  display: inline-block;
+  font-size: 10px;
+  color: var(--text-dim);
+  transition: transform 0.15s;
+}
+.topbar-details[open] > summary::before { transform: rotate(90deg); }
+/* The glanceable status pill/label inside a <summary> must NOT look
+   bold/heavy like the section title text next to it, and must stay fully
+   visible (not clipped) whether the section is open or collapsed — this is
+   the whole point of putting it in the summary rather than inside the
+   collapsible body. */
+.details-summary-status { font-weight: 400; }
+.topbar-details > div { padding: 8px 10px 10px; border-top: 1px solid var(--border); }
+.topbar-details .project-controls, .topbar-details .hw-controls, .topbar-details .playback-service-panel {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; padding: 0; border: none;
+}
 
 #mainArea { flex: 1; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 #timelineSection { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
@@ -204,6 +263,7 @@ select, input {
 
 .mixer-panel {
   display: flex;
+  flex: none; /* never grow, never shrink below min-height — stays pinned as the last fixed-size row in body's flex column, see #mainArea's flex:1 above which absorbs all the variable space instead */
   gap: 10px;
   padding: 10px;
   background: var(--bg2);

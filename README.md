@@ -2235,3 +2235,78 @@ exactly as intended. Full backend regression suite
 (`arm_mute_architecture`, `progressive_erasure`, `virtual_fader`) also
 re-run clean — none of this touched server code.
 
+## Mixer pinned to bottom on any orientation, collapsible topbar sections
+
+Two layout changes, requested together since both are about keeping the
+TIMELINE and MIXER usably visible on a small/rotatable screen (iPad) —
+see `frontend/css/style.css` and `frontend/index.html`.
+
+### Mixer panel always pinned to the bottom, portrait or landscape
+
+Previously, nothing actually GUARANTEED the mixer panel stayed at the
+bottom of the VISIBLE screen across an orientation change — the page
+used a plain `height: 100%`, which on mobile Safari/Chrome is measured
+against the viewport's LARGEST possible size (address bar hidden), not
+whatever's actually visible at a given moment. Around a rotation (or
+whenever the browser chrome shows/hides), the page could momentarily be
+taller than the real viewport, and without the page's own scrolling
+being blocked, that extra height scrolled the WHOLE page — carrying the
+mixer panel below the fold instead of keeping it fixed in place.
+
+Fix (two small, additive CSS changes, no JS):
+- `html, body { height: 100dvh }` — uses the *dynamic* viewport height
+  unit instead, which tracks the CURRENTLY visible viewport rather than
+  the largest possible one. Falls back silently to the existing
+  `height: 100%` on any browser without `dvh` support.
+- `body { overflow: hidden }` — the page itself never scrolls; only
+  `#timelineScroll` (already `overflow:auto`) and the mixer panel's own
+  horizontal overflow do. `#mainArea`'s existing `flex:1` absorbs
+  whatever vertical space is actually available, and `.mixer-panel`
+  got an explicit `flex: none` so it never grows/shrinks — it's simply
+  the fixed-size last row in the page's flex column, which is what
+  actually pins it to the bottom regardless of how much space the
+  timeline above it has to work with.
+
+**Verified** via a disposable headless-Chrome CDP session (device-metrics
+override, not a real iPad, but exercises the exact same CSS) at two iPad
+Air/Pro-sized viewports: portrait (834×1194) → mixer panel's bottom edge
+landed at `y=1194`, flush with the viewport bottom; landscape
+(1194×834, i.e. the same device rotated) → bottom edge landed at
+`y=834`, again exactly flush. Both report `mixerVisible: true` (fully
+on-screen, not clipped top or bottom).
+
+### Project / MIDI setup / Service run — collapsible, not always-expanded
+
+The topbar's three control groups (project load/save/snapshot, serial +
+MIDI device setup, the headless playback-service "Run on device" panel)
+used to be permanently-expanded rows — on a small/portrait screen,
+together they could eat a large fraction of the vertical space before
+the timeline and mixer even start. Converted each into a native
+`<details>`/`<summary>` element (`#projectDetails`, `#midiSetupDetails`,
+`#serviceRunDetails`) — zero extra JS needed, keyboard (Enter/Space on
+the summary) and touch (tap) toggling both come for free from the
+native element, and they default to COLLAPSED on page load.
+
+Critically, each summary keeps a **glanceable status indicator visible
+even while collapsed** — `currentProjectLabel` (which project's
+loaded), `serialStatus`/`midiStatus` (connection state), and
+`playbackServiceStatus` (whether the loop-service is running) all live
+IN the `<summary>` itself, not inside the collapsible body — so
+collapsing a section to save space never hides whether something
+important is connected/loaded/running; only the secondary buttons and
+dropdowns collapse.
+
+All existing `id`s were preserved exactly (just moved to new parent
+elements), so no change was needed anywhere in `app.js` — every
+`el('someId')` lookup it already relies on still resolves correctly.
+
+**Verified**: a scripted check of all 21 element ids `app.js` depends on
+from this part of the page confirmed zero are missing after the
+restructure. Toggling `#projectDetails.open = true` correctly revealed
+its `.project-controls` (previously `display:none` via the browser's
+native `<details>` collapse, confirmed via `getComputedStyle`).
+Confirmed `midiStatus`/`serialStatus` text and layout size (non-zero
+width/height — i.e. actually rendered, not just present in the DOM but
+invisible) are both correct while `#midiSetupDetails` remains collapsed.
+
+

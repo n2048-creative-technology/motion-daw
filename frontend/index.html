@@ -19,34 +19,52 @@
   <header id="topbar">
     <div class="brand">Servo Web DAW</div>
 
-    <div class="project-controls">
-      <select id="projectSelect"><option value="">— select project —</option></select>
-      <button id="btnNewProject">New</button>
-      <input id="projectNameInput" placeholder="project name" style="display:none" />
-      <button id="btnSaveProject" title="Create a named snapshot of the current (already-autosaved) state">Save (snapshot)</button>
-      <button id="btnRevertProject" title="Revert live project to the last saved snapshot" disabled>Revert to snapshot</button>
-      <button id="btnDeleteProject" title="Permanently delete the currently loaded project" disabled>Delete project</button>
-      <span id="currentProjectLabel" class="status-text" style="font-weight:600;color:var(--accent)"></span>
-      <span id="projectStatus" class="status-text"></span>
-    </div>
+    <!-- Project / MIDI setup / Service-run sections are collapsible
+         <details> elements, not always-expanded rows — on a small/portrait
+         screen these three groups together could eat a large fraction of
+         the vertical space before the timeline+mixer even start. Native
+         <details>/<summary> gives free keyboard (Enter/Space on the
+         summary) and touch (tap) toggling with zero extra JS, and each
+         summary keeps a glanceable status pill/label visible even while
+         COLLAPSED (see .details-summary-status below) so collapsing a
+         section doesn't hide whether e.g. serial/MIDI is connected or a
+         project is loaded — only the secondary controls inside collapse. -->
+    <details id="projectDetails" class="topbar-details">
+      <summary>Project <span id="currentProjectLabel" class="status-text details-summary-status" style="font-weight:600;color:var(--accent)"></span></summary>
+      <div class="project-controls">
+        <select id="projectSelect"><option value="">— select project —</option></select>
+        <button id="btnNewProject">New</button>
+        <input id="projectNameInput" placeholder="project name" style="display:none" />
+        <button id="btnSaveProject" title="Create a named snapshot of the current (already-autosaved) state">Save (snapshot)</button>
+        <button id="btnRevertProject" title="Revert live project to the last saved snapshot" disabled>Revert to snapshot</button>
+        <button id="btnDeleteProject" title="Permanently delete the currently loaded project" disabled>Delete project</button>
+        <span id="projectStatus" class="status-text"></span>
+      </div>
+    </details>
 
-    <div class="hw-controls">
-      <span id="serialStatus" class="status-pill offline">serial: offline</span>
-      <select id="serialPortSelect"></select>
-      <button id="btnSerialRefresh">⟳</button>
-      <button id="btnSerialConnect">Connect</button>
+    <details id="midiSetupDetails" class="topbar-details">
+      <summary>MIDI / Hardware setup
+        <span id="serialStatus" class="status-pill offline details-summary-status">serial: offline</span>
+        <span id="midiStatus" class="status-pill offline details-summary-status">MIDI: not requested</span>
+      </summary>
+      <div class="hw-controls">
+        <select id="serialPortSelect"></select>
+        <button id="btnSerialRefresh">⟳</button>
+        <button id="btnSerialConnect">Connect</button>
 
-      <span id="midiStatus" class="status-pill offline">MIDI: not requested</span>
-      <button id="btnMidiRequest">Enable Web MIDI</button>
-      <button id="btnMidiRescan">⟳ devices</button>
+        <button id="btnMidiRequest">Enable Web MIDI</button>
+        <button id="btnMidiRescan">⟳ devices</button>
+      </div>
+    </details>
 
-      <span class="playback-service-panel" title="Headless loop-playback: drives serial hardware from a chosen project's motion automation, looping indefinitely, independent of this editing session">
+    <details id="serviceRunDetails" class="topbar-details">
+      <summary>Service run <span id="playbackServiceStatus" class="status-text details-summary-status"></span></summary>
+      <div class="playback-service-panel" title="Headless loop-playback: drives serial hardware from a chosen project's motion automation, looping indefinitely, independent of this editing session">
         <select id="playbackServiceProjectSelect"><option value="">— project —</option></select>
         <button id="btnPlaybackServiceStart">▶ Run on device (loop)</button>
         <button id="btnPlaybackServiceStop" disabled>Stop</button>
-        <span id="playbackServiceStatus" class="status-text"></span>
-      </span>
-    </div>
+      </div>
+    </details>
   </header>
 
   <div id="transportBar">
