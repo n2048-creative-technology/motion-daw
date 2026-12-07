@@ -3,6 +3,15 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- Deliberately NOT adding user-scalable=no / maximum-scale=1 here:
+     it would fully disable pinch-zoom site-wide, which is an
+     accessibility regression (low-vision users rely on pinch-zoom to
+     read small text/UI) and isn't needed for the touch fixes in this
+     pass — double-tap-zoom is already suppressed per-element via
+     `touch-action: manipulation`/`none` in style.css, and pinch-zoom
+     is a DIFFERENT gesture from the drag/tap gestures those rules
+     target, so it was never actually in conflict with anything here.
+     See README "iPad / touch support" section for the full rationale. --> 
 <title>Servo Web DAW — Olga Micinska residency</title>
 <link rel="stylesheet" href="css/style.css" />
 </head>
@@ -112,6 +121,7 @@
         <button id="btnSelectAllPoints" title="Select every automation point across every motion track (Ctrl/Cmd+A)">Select all points</button>
         <button id="btnClearSelection" title="Deselect all points (Escape)">Clear selection</button>
         <button id="btnDeleteSelected" title="Delete every currently-selected point (Delete/Backspace)" disabled>Delete selected</button>
+        <button id="btnTouchMultiSelect" title="Touch-only multi-select: while ON, tapping a point ADDS it to the current selection instead of replacing it (the touch equivalent of holding Shift/Ctrl while clicking)">Multi-select</button>
       </div>
       <div id="timelineScroll">
         <canvas id="rulerCanvas" height="28"></canvas>

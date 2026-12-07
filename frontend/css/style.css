@@ -13,6 +13,27 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 13px; }
 body { display: flex; flex-direction: column; }
+/* iOS Safari fix: `manipulation` disables the native double-tap-to-zoom
+   gesture everywhere in the app (it still allows ordinary pan/pinch),
+   which would otherwise directly fight our own double-tap-to-edit-point
+   feature on the timeline canvases (see timeline.js). Canvas/fader
+   elements that implement their own full drag gesture go further and
+   use `touch-action: none` (see below) so the browser doesn't attempt
+   ANY native gesture (pan/zoom) on them at all, only our JS handlers. */
+html, body { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+/* overscroll-behavior:none on html/body suppresses iOS/Android
+   pull-to-refresh and the rubber-band overscroll bounce at the PAGE
+   level. This matters specifically because dragging a mixer fader is
+   a VERTICAL gesture (see mixer.js attachFaderDrag) and point-drags on
+   the timeline can be vertical too — without this, a downward drag
+   starting near the top of the page (or any vertical drag the browser
+   decides to interpret as page scroll, despite touch-action:none on
+   the specific dragged element, e.g. during the brief window before
+   the element's own touchstart has been processed) can trigger a
+   full-page reload via pull-to-refresh. This is a page-level
+   belt-and-suspenders on top of the element-level touch-action:none
+   already applied to every actually-draggable element below. */
+html, body { overscroll-behavior: none; }
 
 button {
   background: var(--bg3);
@@ -60,7 +81,7 @@ select, input {
 /* flex:1 + overflow:auto needs min-height:0 on every ancestor in the flex
    chain, or the browser grows the box to fit content instead of scrolling
    it — without this, only the first track row was ever visible. */
-#timelineScroll { flex: 1; overflow: auto; position: relative; background: var(--bg); min-height: 0; }
+#timelineScroll { flex: 1; overflow: auto; position: relative; background: var(--bg); min-height: 0; overscroll-behavior: contain; }
 /* #rulerCanvas needs a left margin matching .track-head's width so its
    t=0 pixel lines up with where a track-lane's own t=0 actually renders
    (lanes start AFTER the 180px sticky head column within each track-row,
@@ -69,7 +90,7 @@ select, input {
    curve/waveform content by exactly one head-column width at every
    scroll position. See timeline.js's TRACK_HEAD_WIDTH constant — keep
    this margin in sync with .track-head's width below if that ever changes. */
-#rulerCanvas { position: sticky; top: 0; z-index: 5; background: var(--bg2); border-bottom: 1px solid var(--border); display: block; margin-left: 180px; }
+#rulerCanvas { position: sticky; top: 0; z-index: 5; background: var(--bg2); border-bottom: 1px solid var(--border); display: block; margin-left: 180px; touch-action: none; }
 
 /* Containing block for the single full-height punch-selection overlay
    (see timeline.js's updatePunchOverlay()) — absolutely positioned
@@ -97,7 +118,13 @@ select, input {
 .track-head.collapsed { gap: 2px; }
 .track-head-extra { display: flex; flex-direction: column; gap: 4px; }
 .track-lane { flex: 1; position: relative; height: 100px; cursor: crosshair; }
-.track-lane canvas { position: absolute; top: 0; left: 0; }
+/* touch-action:none on the point-editing canvases: we implement the
+   ENTIRE drag/marquee/tap/double-tap gesture set ourselves in
+   timeline.js (touchstart/touchmove/touchend with preventDefault) — if
+   left at the default, iOS Safari's native page-pan gesture competes
+   with a touch-drag started on this canvas, so the page scrolls
+   instead of (or in addition to) moving the point/marquee. */
+.track-lane canvas { position: absolute; top: 0; left: 0; touch-action: none; }
 .audio-track .track-lane { height: 90px; cursor: default; }
 .motion-track .track-lane { height: 110px; }
 
@@ -183,6 +210,13 @@ select, input {
   border-top: 1px solid var(--border);
   overflow-x: auto;
   min-height: 160px;
+  /* contain, not none: the panel legitimately scrolls horizontally
+     (overflow-x:auto above) when there are more tracks than fit, but a
+     vertical fader-drag starting inside it must NOT bubble into the
+     page's own scroll/pull-to-refresh handling — contain stops scroll
+     chaining at this element's boundary without disabling its own
+     horizontal scroll. */
+  overscroll-behavior: contain;
 }
 .mixer-panel.hidden { display: none; }
 .mixer-strip {
@@ -198,9 +232,18 @@ select, input {
   padding: 8px 4px;
 }
 .mixer-strip .label { font-size: 11px; text-align: center; word-break: break-word; max-width: 62px; }
-.mixer-strip .fader-track { position: relative; width: 24px; height: 100px; background: #0d0e11; border-radius: 3px; }
+/* touch-action:none: the fader track implements its own full vertical
+   drag gesture (see mixer.js attachFaderDrag) — without this, iOS
+   Safari's native page-scroll gesture competes with dragging the
+   fader, especially noticeable since the mixer panel sits at the
+   bottom of the page. cursor:grab/grabbing is a (harmless on touch)
+   affordance hint for mouse users dragging the same control. */
+.mixer-strip .fader-track { position: relative; width: 24px; height: 100px; background: #0d0e11; border-radius: 3px; touch-action: none; cursor: grab; }
+.mixer-strip .fader-track:active { cursor: grabbing; }
+.mixer-strip .fader-track.unbound { opacity: 0.55; cursor: not-allowed; }
 .mixer-strip .fader-fill { position: absolute; bottom: 0; left: 0; width: 100%; border-radius: 3px; }
 .mixer-strip .value-label { font-size: 10px; color: var(--text-dim); font-family: monospace; }
+.mixer-strip .binding-hint { font-size: 9px; color: var(--text-dim); text-align: center; }
 
 .popover {
   position: fixed;
@@ -241,3 +284,27 @@ kbd {
 }
 
 a { color: var(--accent); }
+
+#btnTouchMultiSelect.active { background: var(--accent); color: #0b1016; border-color: var(--accent); }
+
+/* ---------------------------------------------------------------------
+   Touch-friendliness pass: on any device whose primary pointer is
+   coarse (finger, not a precise mouse/trackpad — this is how iPad
+   Safari self-identifies via `pointer: coarse`), enlarge the controls
+   most likely to be mis-tapped: transport buttons, checkboxes, the
+   track-head collapse chevron, and the mixer fader width. Target is
+   Apple's own ~44x44px HIG minimum where practical; scoped to
+   pointer:coarse ONLY so desktop mouse users keep the existing compact
+   layout untouched. --------------------------------------------------- */
+@media (pointer: coarse) {
+  button { padding: 9px 14px; font-size: 14px; min-height: 40px; }
+  #transportBar button { padding: 10px 16px; font-size: 20px; min-width: 44px; min-height: 44px; }
+  .collapse-toggle { width: 34px; min-height: 34px; font-size: 14px; }
+  select, input { padding: 7px 9px; font-size: 15px; min-height: 36px; }
+  input[type="checkbox"] { width: 20px; height: 20px; }
+  input[type="color"] { min-height: 36px; }
+  .mixer-strip { width: 86px; }
+  .mixer-strip .fader-track { width: 40px; }
+  .track-head .row { gap: 8px; }
+  .rec-activity-dot { width: 12px; height: 12px; }
+}

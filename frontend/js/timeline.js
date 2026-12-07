@@ -100,6 +100,30 @@ const Timeline = (() => {
   // the mousedown originated on.
   let marqueeDrag = null; // {trackId, canvas, startClientX, startClientY, moved, candidateT, candidateV}
 
+  // ---- Touch-only multi-select toggle (see app.js's #btnTouchMultiSelect
+  // wiring + the header comment there for the full rationale). iPads have
+  // no Shift/Ctrl key to hold while tapping a second point to ADD it to
+  // the current selection — this toggle is the touch equivalent: while
+  // true, a plain tap-to-select on the timeline behaves as if
+  // Shift/Ctrl were held (toggleSelect instead of selectOnly). Has zero
+  // effect on mouse interactions, which keep using the real
+  // e.shiftKey/e.ctrlKey/e.metaKey modifiers as before.
+  let touchMultiSelect = false;
+  function isTouchMultiSelect() { return touchMultiSelect; }
+  function setTouchMultiSelect(v) { touchMultiSelect = !!v; }
+
+  // Touch double-tap detection state, lifted to MODULE level (not inside
+  // attachMotionMouseHandlers' per-canvas closure) — a plain tap-select
+  // triggers selectOnly()/render(), which tears down and rebuilds every
+  // track's canvas + re-runs attachMotionMouseHandlers from scratch. A
+  // closure-local lastTapTime/lastTapPoint would therefore be silently
+  // reset back to "no prior tap" the instant the FIRST tap of a
+  // double-tap sequence selects the point and triggers that re-render,
+  // so the second tap could never see it as a double-tap. Keying by
+  // trackId+pointId here survives across render() rebuilds.
+  let lastTapTrackId = null, lastTapPointId = null, lastTapTimeMs = 0;
+  const DOUBLE_TAP_MS = 350;
+
   function notifySelectionChange() { if (onSelectionChange) onSelectionChange(); }
   function isSelected(trackId, pointId) {
     const set = selectedPoints.get(trackId);
@@ -290,6 +314,16 @@ const Timeline = (() => {
       const x = e.clientX - rect.left + container().parentElement.scrollLeft;
       rulerDrag = { startX: x, moved: false };
     });
+    // Touch equivalent of the ruler mousedown above — same state object,
+    // resolved by the shared touchmove/touchend pair registered below.
+    rulerCanvas().addEventListener('touchstart', (e) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      e.preventDefault();
+      const rect = rulerCanvas().getBoundingClientRect();
+      const x = touch.clientX - rect.left + container().parentElement.scrollLeft;
+      rulerDrag = { startX: x, moved: false };
+    }, { passive: false });
     window.addEventListener('mousemove', (e) => {
       if (!rulerDrag) return;
       const rect = rulerCanvas().getBoundingClientRect();
@@ -350,6 +384,74 @@ const Timeline = (() => {
       hideMarqueeOverlay();
       marqueeDrag = null;
     });
+
+    // ---- Touch equivalents of the two window-level drag pairs above ----
+    // Mirrors the mouse logic exactly (same marqueeDrag/rulerDrag state
+    // objects, same thresholds, same resulting function calls) so
+    // touch and mouse interactions can never drift apart — the ONLY
+    // difference is reading touches[0].clientX/clientY instead of
+    // e.clientX/clientY, and using { passive: false } + preventDefault
+    // so iOS Safari's native page-scroll/pan doesn't compete with the
+    // drag (see also .track-lane canvas's touch-action:none in
+    // style.css, belt-and-suspenders with this preventDefault).
+    window.addEventListener('touchmove', (e) => {
+      if (!rulerDrag && !marqueeDrag) return;
+      const touch = e.touches[0];
+      if (!touch) return;
+      e.preventDefault();
+      if (rulerDrag) {
+        const rect = rulerCanvas().getBoundingClientRect();
+        const x = touch.clientX - rect.left + container().parentElement.scrollLeft;
+        if (Math.abs(x - rulerDrag.startX) > 3) rulerDrag.moved = true;
+        if (rulerDrag.moved) {
+          const t0 = Math.max(0, xToTime(Math.min(rulerDrag.startX, x)));
+          const t1 = Math.max(0, xToTime(Math.max(rulerDrag.startX, x)));
+          setPunchRange(t0, t1, { fromDrag: true });
+        }
+      }
+      if (marqueeDrag) {
+        marqueeDrag.moved = marqueeDrag.moved || Math.hypot(touch.clientX - marqueeDrag.startClientX, touch.clientY - marqueeDrag.startClientY) > 4;
+        if (marqueeDrag.moved) updateMarqueeOverlay(marqueeDrag.startClientX, marqueeDrag.startClientY, touch.clientX, touch.clientY);
+      }
+    }, { passive: false });
+    window.addEventListener('touchend', (e) => {
+      if (!rulerDrag && !marqueeDrag) return;
+      // Use the last-known touch position: changedTouches holds the
+      // touch(es) that just ended, which is what we want here (touches
+      // is already empty by the time touchend fires for the last finger).
+      const touch = (e.changedTouches && e.changedTouches[0]) || null;
+      if (rulerDrag) {
+        if (!rulerDrag.moved && touch) {
+          const rect = rulerCanvas().getBoundingClientRect();
+          const x = touch.clientX - rect.left + container().parentElement.scrollLeft;
+          const t = xToTime(x);
+          if (onSeek) onSeek(Math.max(0, t));
+        } else if (rulerDrag.moved) {
+          notifyPunchChange();
+        }
+        rulerDrag = null;
+      }
+      if (marqueeDrag) {
+        if (marqueeDrag.moved && touch) {
+          performMarqueeSelect(marqueeDrag.startClientX, marqueeDrag.startClientY, touch.clientX, touch.clientY, !touchMultiSelect);
+        } else if (!marqueeDrag.moved && marqueeDrag.pendingAddTrack && marqueeDrag.pendingAddCanvas) {
+          // Tap on empty lane space (no drag): add a point — the touch
+          // equivalent of a plain mouse click-to-add, same as the mouse
+          // mouseup branch above.
+          const track = marqueeDrag.pendingAddTrack;
+          const canvas = marqueeDrag.pendingAddCanvas;
+          const t = Math.max(0, xToTime(marqueeDrag.pendingAddX));
+          const v = yToValue(marqueeDrag.pendingAddY, track, canvas.height);
+          const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'linear' };
+          track.curve.points.push(point);
+          track.curve.points.sort((a, b) => a.t - b.t);
+          drawMotionCurve(canvas, track);
+          onChange('motion-point-add', track.id, point);
+        }
+        hideMarqueeOverlay();
+        marqueeDrag = null;
+      }
+    }, { passive: false });
   }
 
   function setProject(p) {
@@ -988,6 +1090,94 @@ const Timeline = (() => {
       }
       pendingAdd = null; // actual resolution of pendingAdd happens in the global marqueeDrag mouseup handler (init()) — see its comment for why
     });
+
+    // ---- Touch equivalents (iPad: no mouse, no modifier keys) ----
+    // Maps each existing mouse gesture onto touch exactly, reusing the
+    // SAME dragState/marqueeDrag objects and the SAME resulting calls
+    // (onChange, selectOnly/toggleSelect, openPointEditor,
+    // performMarqueeSelect) the mouse path already uses — so touch and
+    // mouse can never produce different end results for the same
+    // gesture:
+    //   - touchstart on an existing point: start a potential drag,
+    //     exactly like mousedown on a point.
+    //   - touchstart on empty space: exactly like mousedown on empty
+    //     space — registers as marqueeDrag's pendingAdd candidate,
+    //     resolved as "tap to add" or "drag to marquee-select" by the
+    //     global touchmove/touchend pair in init().
+    //   - touchmove while dragging a point: same math as mousemove.
+    //   - touchend on a point with no movement: SELECT — and if this
+    //     is the second tap on the SAME point within DOUBLE_TAP_MS,
+    //     open the point editor instead (the touch equivalent of
+    //     dblclick, since touch has no native double-click event).
+    //     Uses the touch multi-select toggle (see its own comment)
+    //     instead of a held modifier key for "add to selection".
+    // e.preventDefault() throughout + touch-action:none in CSS (see
+    // style.css's ".track-lane canvas" rule) together stop iOS
+    // Safari's native page-pan from competing with the drag.
+    canvas.addEventListener('touchstart', (e) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      e.preventDefault();
+      const rect = canvas.getBoundingClientRect();
+      const x = touch.clientX - rect.left;
+      const y = touch.clientY - rect.top;
+      const hit = findPointNear(track, x, y, canvas.height);
+      if (hit) {
+        dragState = { point: hit, moved: false };
+      } else {
+        pendingAdd = { x, y };
+        marqueeDrag = { startClientX: touch.clientX, startClientY: touch.clientY, moved: false, pendingAddTrack: track, pendingAddCanvas: canvas, pendingAddX: x, pendingAddY: y };
+      }
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (e) => {
+      if (!dragState) return; // empty-space drags (marquee) are handled by the global touchmove in init()
+      const touch = e.touches[0];
+      if (!touch) return;
+      e.preventDefault();
+      dragState.moved = true;
+      const rect = canvas.getBoundingClientRect();
+      const x = touch.clientX - rect.left;
+      const y = Math.max(0, Math.min(canvas.height, touch.clientY - rect.top));
+      dragState.point.t = Math.max(0, xToTime(x));
+      dragState.point.v = yToValue(y, track, canvas.height);
+      track.curve.points.sort((a, b) => a.t - b.t);
+      drawMotionCurve(canvas, track);
+    }, { passive: false });
+
+    canvas.addEventListener('touchend', (e) => {
+      if (!dragState) { pendingAdd = null; return; } // empty-space case resolved by the global touchend in init()
+      e.preventDefault();
+      if (dragState.moved) {
+        onChange('motion-point-update', track.id, dragState.point);
+        selectOnly(track.id, dragState.point.id); // a drag also selects what you moved, matching the mouse path
+        lastTapTrackId = null; lastTapPointId = null; // a drag never counts as part of a double-tap sequence
+      } else {
+        const now = Date.now();
+        const isDoubleTap = lastTapTrackId === track.id && lastTapPointId === dragState.point.id && (now - lastTapTimeMs) < DOUBLE_TAP_MS;
+        if (isDoubleTap) {
+          openPointEditor(track, dragState.point, canvas); // touch equivalent of dblclick
+          lastTapTrackId = null; lastTapPointId = null; lastTapTimeMs = 0;
+        } else {
+          // Plain tap: SELECT — touch multi-select toggle is the
+          // equivalent of holding Shift/Ctrl for a mouse click (see its
+          // own comment above touchMultiSelect). NOTE: selectOnly/
+          // toggleSelect below call render(), which rebuilds this exact
+          // canvas + re-runs attachMotionMouseHandlers — see the
+          // module-level lastTapTrackId/lastTapPointId/lastTapTimeMs
+          // comment above for why this state survives that rebuild
+          // while dragState/pendingAdd (fine to lose; they're per-
+          // gesture) do not.
+          if (touchMultiSelect) toggleSelect(track.id, dragState.point.id);
+          else selectOnly(track.id, dragState.point.id);
+          lastTapTrackId = track.id;
+          lastTapPointId = dragState.point.id;
+          lastTapTimeMs = now;
+        }
+      }
+      dragState = null;
+    }, { passive: false });
+    canvas.addEventListener('touchcancel', () => { dragState = null; pendingAdd = null; });
   }
 
   function openPointEditor(track, point, canvas) {
@@ -1056,5 +1246,7 @@ const Timeline = (() => {
     init, setProject, setDuration, setPlayhead, render, drawMotionCurve,
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
+    isTouchMultiSelect, setTouchMultiSelect,
+    __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };
 })();

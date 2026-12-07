@@ -956,6 +956,35 @@
     el('btnSelectAllPoints').addEventListener('click', () => Timeline.selectAll());
     el('btnClearSelection').addEventListener('click', () => Timeline.clearSelection());
     el('btnDeleteSelected').addEventListener('click', deleteSelectedPoints);
+    // Touch-only "multi-select" toggle: iPads have no Shift/Ctrl key to
+    // hold while tapping a second point to ADD it to the current
+    // selection, so this on-screen button is the touch equivalent —
+    // while active, subsequent taps-to-select on the timeline ADD to
+    // the selection instead of replacing it, exactly like holding
+    // Shift/Ctrl does for a mouse click. See timeline.js's
+    // Timeline.isTouchMultiSelect()/setTouchMultiSelect() + the touch
+    // tap-to-select handler in attachMotionMouseHandlers for where this
+    // is consumed, and README "Touch multi-select toggle" for the
+    // rationale.
+    const multiSelectBtn = el('btnTouchMultiSelect');
+    if (multiSelectBtn) {
+      multiSelectBtn.addEventListener('click', () => {
+        const next = !Timeline.isTouchMultiSelect();
+        Timeline.setTouchMultiSelect(next);
+        multiSelectBtn.classList.toggle('active', next);
+        multiSelectBtn.textContent = next ? 'Multi-select: ON' : 'Multi-select';
+      });
+    }
+    // Mixer faders act as a virtual MIDI controller (see mixer.js header
+    // comment): wire it to the same project accessor + persistence path
+    // timeline.js uses, and the exact same Ws.send({type:'midi_cc',...})
+    // call enableWebMidi()'s real Web-MIDI path uses, so a dragged fader
+    // is indistinguishable server-side from a real bound controller.
+    Mixer.init({
+      getProject: () => project,
+      onChange: onTimelineChange,
+      sendMidiCc: (msg) => Ws.send({ type: 'midi_cc', ...msg }),
+    });
 
     el('btnSerialRefresh').addEventListener('click', refreshSerialPorts);
     el('btnSerialConnect').addEventListener('click', toggleSerialConnect);

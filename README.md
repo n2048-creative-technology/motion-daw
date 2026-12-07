@@ -1888,3 +1888,307 @@ on, described here for a future pass):
    selection model, but needs a decision on step size and whether
    Shift/Alt modify it (fine vs. coarse nudge), so left as a proposal
    rather than guessed at.
+
+## iPad / touch support (mixer faders as virtual MIDI input + timeline touch parity)
+
+Mauricio wants to run the whole authoring GUI from an iPad over Tailscale
+with no mouse and no physical MIDI controller plugged into the iPad. This
+pass adds full touch support in two parts, plus a general touch-
+friendliness sweep. See `frontend/js/mixer.js` and `frontend/js/timeline.js`
+for the implementation — this section is the design writeup.
+
+### 1. Mixer faders as a virtual MIDI controller (touch AND mouse)
+
+Previously `.fader-fill`/`.fader-track` in `mixer.js` was a **pure
+read-only meter** — height was only ever *set* by `Mixer.setValue()`
+driven by incoming WS messages, with zero mouse/touch interaction on
+any device. This was built from scratch, not extended.
+
+**The key architectural seam, reused verbatim:** `server/index.js`'s
+`handleIncomingMidiCc()` has zero knowledge of where a `midi_cc`
+message originated — browser Web MIDI (`midi.js`'s `WebMidi.onCc` ->
+`app.js`'s `enableWebMidi()` -> `Ws.send({type:'midi_cc',...})`) or
+anything else. It just matches `device`+`channel`+`controller` against
+whatever `track.midiBinding` happens to be set, and from there:
+recording capture, the 20Hz serial-tick live-hardware-drive override
+(`rec.liveValue`), and MIDI-learn's `lastKnownMidiValue` gap-fill
+tracking all treat the message identically. So dragging a mixer fader
+by touch or mouse now sends that EXACT same `{type:'midi_cc', device,
+channel, controller, value}` shape over the SAME websocket connection
+(`Mixer.init({sendMidiCc: (msg) => Ws.send({type:'midi_cc', ...msg})})`,
+wired in `app.js`'s `wireUi()`) — the server cannot tell a touch-drag
+apart from a real hardware fader, by design.
+
+**Drag mechanics:** `attachFaderDrag()` in `mixer.js` wires BOTH
+`mousedown/mousemove/mouseup` (window-level, so the drag tracks outside
+the element bounds, matching the existing timeline drag pattern) AND
+`touchstart/touchmove/touchend/touchcancel` (with `preventDefault()` +
+`{passive:false}`, belt-and-suspenders with `.fader-track { touch-action:
+none }` in `style.css`) on the SAME element, sharing one `moveTo()`
+function. Vertical position within the fader track is converted to a
+0-1 fraction the same way `valueToY`/`yToValue` already do in
+`timeline.js` (inverted for input instead of rendering), then to a
+0-127 raw MIDI value for the outgoing message and to the track's real
+`min`/`max` range for immediate local visual feedback (`Mixer.setValue`)
+— the fill tracks the finger/mouse continuously, not in discrete steps,
+without waiting for the server's `midi_cc` broadcast echo round-trip.
+
+**Bound vs. unbound tracks — decision: auto-bind a synthetic/virtual
+binding (option b), not block.** A track that already has a real
+`track.midiBinding` (learned from actual hardware) drives that EXACT
+device/channel/controller when its fader is dragged — the server treats
+it as if that real control moved. A track with NO binding yet gets a
+synthetic binding auto-assigned on the FIRST drag:
+```
+{ device: 'virtual-fader', channel: 0, controller: <motion-track index> }
+```
+persisted via the same `onChange('motion', ...)` PATCH path the rest of
+the app uses (so it survives reload and shows in the track head's
+binding-text line exactly like a learned binding). This was chosen over
+blocking fader-drag on unbound tracks because Mauricio's stated use case
+is an iPad session with **no physical MIDI controller at all** —
+requiring a Learn-mode pass (which itself needs a real controller to
+move) before ANY fader works would make the touch-only workflow
+non-functional from the first session. `controller` is the track's
+position among `project.motionTracks` at bind time (0-7, since a project
+caps at 8 motion tracks) — a stable, collision-free per-slot scheme since
+there's no real hardware CC number to reuse for a virtual control.
+
+**Verification (dual-mode proof — see `test/virtual_fader.test.js`):**
+simulates a fader-drag by sending the exact `midi_cc` shape the frontend
+would, against a live server instance (no browser needed — the server
+has no way to distinguish origin, so this is the complete proof):
+- **BOUND track, not recording:** confirms the live meter broadcast
+  fires and `lastKnownMidiValue` picks up the dragged value (verified by
+  then arming a pass and checking `gapFillValue` reflects it).
+- **BOUND track, actively recording:** drags 3 distinct values spaced
+  >33ms apart (the existing 30/sec capture cap) and confirms all 3 land
+  as real points in the finalized, persisted curve with the correctly
+  scaled values.
+- **UNBOUND track:** confirms the auto-virtual-bind scheme assigns
+  `{device:'virtual-fader', channel:0, controller:<index>}`, that the
+  now-synthetically-bound track arms and records correctly, and that it
+  drives the 20Hz serial ticker's move commands for its hardware target.
+
+All three pass (`node test/virtual_fader.test.js`). Additionally
+verified live in a real (headless) Chrome instance via CDP against a
+test-port server: a simulated fader-drag on Mauricio's real `test01`
+project's already-bound Fader 1 correctly reused its exact existing
+`MIDI Mix MIDI 1` binding, and a drag on an unbound track correctly
+auto-assigned + persisted the synthetic binding and immediately
+switched the fader's `.unbound` CSS class off.
+
+### 2. Timeline touch parity (tap / double-tap / drag / marquee)
+
+Every mouse-only gesture `timeline.js`'s `attachMotionMouseHandlers()`
+and `init()` implemented across prior passes (click-to-add, click-to-
+select with Shift/Ctrl multi-select, click+drag-to-move, double-click-
+to-edit, drag-on-empty-space-to-marquee-select) now has an exact touch
+equivalent, reusing the SAME underlying state objects and the SAME
+resulting calls (`onChange`, `selectOnly`/`toggleSelect`,
+`openPointEditor`, `performMarqueeSelect`) the mouse path already uses
+— touch and mouse can never diverge in end result for the same gesture:
+
+| Mouse gesture | Touch equivalent |
+|---|---|
+| Click empty lane space | Tap empty lane space → add point |
+| Click an existing point | Tap an existing point → select (replace, or ADD-to-selection if touch multi-select is ON) |
+| Double-click a point | Double-tap a point (two taps within 350ms) → opens point editor |
+| Click+drag a point | Touch-and-drag a point → moves it, also selects it |
+| Click+drag empty space | Touch-and-drag empty space → marquee-select (rectangle) |
+| Shift/Ctrl+click (add to selection) | Touch multi-select toggle button, see below |
+| Drag on the ruler (punch range) | Touch-drag on the ruler → punch range |
+
+**Touch multi-select toggle (`#btnTouchMultiSelect`, timeline toolbar):**
+iPads have no Shift/Ctrl key to hold while tapping a second point to ADD
+it to the current selection, so this on-screen toggle is the touch
+equivalent — while active, a plain tap-to-select on the timeline ADDS to
+the selection (`toggleSelect`) instead of replacing it (`selectOnly`),
+matching held-Shift/Ctrl semantics exactly. `Timeline.isTouchMultiSelect()`/
+`setTouchMultiSelect()` expose the state; it has zero effect on mouse
+interactions, which keep using the real `e.shiftKey`/`e.ctrlKey`/
+`e.metaKey` modifiers unchanged.
+
+**A real bug found and fixed during verification:** double-tap detection
+state (`lastTapTime`/`lastTapPoint`) was initially kept inside
+`attachMotionMouseHandlers()`'s per-canvas closure. But a plain tap-
+select calls `selectOnly()`, which calls `render()` — which **tears down
+and rebuilds every track's canvas from scratch**, re-running
+`attachMotionMouseHandlers()` with a fresh closure. So the first tap of
+a double-tap sequence would select the point, trigger that re-render,
+and silently wipe its own "I just tapped this point" memory before the
+second tap could ever see it — double-tap-to-edit could never fire.
+Fixed by lifting this state to the TIMELINE MODULE level (survives
+`render()` rebuilds), keyed by `(trackId, pointId, timestamp)`. Caught
+via real `Input.dispatchTouchEvent` CDP simulation against a live test
+server (not inferred from reading the code) — see verification below.
+
+**Existing on-screen multi-select toolbar buttons** (`Select all points`,
+`Clear selection`, `Delete selected`) were added 2 passes ago alongside
+the keyboard shortcuts and are already touch-tappable (plain `<button>`
+elements) — no code change needed there, just the touch-target-sizing
+pass below.
+
+**`e.preventDefault()` + `touch-action: none` (iOS Safari page-scroll
+suppression):** every `.track-lane canvas` and `#rulerCanvas` gets
+`touch-action: none` in `style.css`, and every touch listener calls
+`e.preventDefault()` with `{passive:false}` — together these stop iOS
+Safari's native page-pan/scroll gesture from competing with a
+touch-drag started on the canvas (a very common and otherwise easy-to-
+miss touch bug: without this, dragging a point also scrolls the page
+underneath your finger). The mixer `.fader-track` gets the same
+treatment for the same reason.
+
+**Double-tap-to-edit vs. iOS's native double-tap-to-zoom:** `html, body`
+get `touch-action: manipulation` globally in `style.css`, which disables
+the browser's default double-tap-zoom gesture everywhere in the app
+(ordinary single-finger pan/scroll still works) — without this, iOS
+Safari's native double-tap-zoom would fire on the SAME gesture our
+double-tap-to-edit-point feature listens for, and the two would fight.
+
+**Verification:** real `Input.dispatchTouchEvent` sequences dispatched
+via Chrome DevTools Protocol against a throwaway test project on a
+test-port instance (touch emulation + mobile device-metrics override
+enabled first, or the real touch listeners don't fire at all and only
+the mouse-emulation path would be exercised, silently hiding this exact
+class of bug) confirmed: tap-to-add produces a real point in
+`project.motionTracks[0].curve.points`; tap-and-drag moves it (`t`/`v`
+both change correctly); a second tap on it selects it
+(`Timeline.getSelectedPoints()` reflects it); a THIRD tap within 350ms
+of the second opens the point editor (`#pointEditor.style.display ===
+'flex'`); a touch-drag from empty space enclosing 2 separately-added
+points marquee-selects exactly those 2; the multi-select toggle button
+flips `Timeline.isTouchMultiSelect()`. Full regression suite
+(`test/arm_mute_architecture.test.js`, `test/progressive_erasure.test.js`,
+`test/virtual_fader.test.js`) re-run clean after these changes — nothing
+server-side was touched by this pass, and no mouse-path behavior
+changed.
+
+### 3. General touch-friendliness pass
+
+- **Touch-target sizing:** a `@media (pointer: coarse)` block in
+  `style.css` enlarges buttons, checkboxes, selects, the collapse
+  chevron, and the mixer fader width toward Apple's ~44×44px HIG
+  minimum, scoped to coarse-pointer devices only (iPad/phone) so the
+  existing compact desktop-mouse layout is untouched.
+- **iOS Safari double-tap-zoom suppression:** see above
+  (`touch-action: manipulation` on `html, body`).
+- **Flagged as UNVERIFIABLE without a real iPad:** this environment has
+  no physical iOS device, so everything above was verified via headless
+  Chrome + CDP's touch-emulation/`Input.dispatchTouchEvent` path, which
+  is Chromium's touch model, not WebKit's. Specific known iOS Safari
+  quirks that could NOT be exercised here and should be spot-checked on
+  a real iPad before relying on this for a performance:
+  - iOS Safari's exact double-tap-zoom suppression behavior with
+    `touch-action: manipulation` can differ subtly from Chromium's
+    (Safari has historically needed `-webkit-` considerations for some
+    touch-action edge cases in older iOS versions; recent iOS/Safari
+    versions should honor the standard property correctly).
+  - Momentum/elastic overscroll on `#timelineScroll`'s native scrolling
+    (unrelated to the canvas drag gestures, which use `touch-action:
+    none`) was not tested on real WebKit scrolling physics.
+  - Multi-touch (two simultaneous fingers, e.g. one finger dragging a
+    fader while another scrolls the timeline) was not exercised — the
+    code assumes single-touch gestures throughout (`e.touches[0]`),
+    matching the existing single-mouse-pointer assumption everywhere
+    else in the app; a second simultaneous touch point is simply
+    ignored, not handled as a separate gesture.
+
+### 4. Native browser gesture suppression (pull-to-refresh, edge-swipe-back)
+
+Follow-up request: several native OS/browser gestures can interfere
+with the custom touch interactions above, specifically on iPad Safari.
+Addressed with varying degrees of completeness — being honest about
+which are fully fixable from web content and which are not:
+
+**Pull-to-refresh and overscroll bounce — FULLY fixable, done via CSS:**
+`overscroll-behavior` is the standard, reliable fix. Applied at three
+levels:
+- `html, body { overscroll-behavior: none; }` — page-level
+  belt-and-suspenders; stops a vertical drag that somehow escapes an
+  element's own `touch-action:none` from reaching the OS's
+  pull-to-refresh/bounce handling at all.
+- `#timelineScroll { overscroll-behavior: contain; }` — this container
+  legitimately scrolls its own content (`overflow:auto`), so `none`
+  would be wrong here; `contain` stops scroll-chaining at its boundary
+  (so scrolling past its edge doesn't bubble into the page/
+  pull-to-refresh) while leaving its own scroll alone.
+- `#mixerPanel { overscroll-behavior: contain; }` — same reasoning: it
+  scrolls horizontally (`overflow-x:auto`) when there are more tracks
+  than fit, and a vertical fader-drag starting inside it must not
+  bubble into page-level pull-to-refresh.
+This specifically matters because dragging a mixer fader
+(`mixer.js` `attachFaderDrag`) is a VERTICAL gesture, and timeline
+point-drags can be vertical too — a downward drag is exactly what
+pull-to-refresh listens for.
+
+**`touch-action: none` on every actually-draggable element — already in
+place from part 1/2 above, re-verified here:** `.fader-track` (mixer
+faders), `.track-lane canvas` (point drag/marquee), `#rulerCanvas`
+(punch-range drag). Confirmed via computed-style inspection in a live
+test-port browser session — `getComputedStyle(el).touchAction` reads
+back `"none"` for all three selectors with a project loaded.
+
+**Edge-swipe-back navigation — PARTIAL / best-effort only, NOT fully
+solvable from web content.** iOS Safari's edge-swipe-back is largely an
+OS-chrome-level gesture; there is no web API that can declare "never
+treat a touch starting anywhere in this document as a navigation
+swipe" with a 100% guarantee across iOS versions. What IS already in
+place and does help:
+- `touch-action: none` on the full-width canvases (timeline lanes span
+  from `TRACK_HEAD_WIDTH` out to the project's full rendered duration,
+  including right up to the viewport's edges when scrolled) and the
+  fader tracks — this tells the browser our own JS owns the gesture
+  once a touch starts there, which is the main mitigation actually
+  available to web content for this class of problem.
+- Every touch gesture's `touchstart` handler already calls
+  `e.preventDefault()` with `{passive:false}` registered (`mixer.js`'s
+  `attachFaderDrag`, `timeline.js`'s canvas `touchstart` listeners, and
+  the ruler's `touchstart`) — this signals as early as possible, at the
+  moment the touch begins inside one of our own interactive elements,
+  that the app intends to handle it, which is the earliest and
+  strongest signal available to discourage the OS from claiming the
+  same gesture for navigation.
+- **This is NOT a guaranteed fix.** Full, reliable suppression of
+  Safari's edge-swipe-back ultimately depends on iOS/Safari version
+  behavior outside web content's control — don't treat this as solved
+  until verified on a real iPad in practice.
+- **Actual complete fix, if edge-swipe-back remains a problem in real
+  use:** add the page to the iPad home screen as a PWA (`apple-mobile-
+  web-app-capable` meta tag + a web-app-manifest) and launch it from
+  the home-screen icon instead of Safari — standalone/fullscreen PWA
+  mode on iOS fully suppresses Safari's browser chrome, INCLUDING the
+  edge-swipe-back gesture, because there's no browser chrome left to
+  swipe. This was deliberately NOT built in this pass (no manifest/meta
+  tag added) since it wasn't asked for and is a separate, slightly
+  bigger change (icon assets, manifest file, testing the "Add to Home
+  Screen" flow) — flagging it here as the recommended follow-up if
+  edge-swipe interference turns out to be a real problem after testing
+  on the actual iPad.
+
+**Viewport meta tag / `user-scalable` — deliberately left unchanged.**
+Considered adding `user-scalable=no`/`maximum-scale=1` to fully disable
+pinch-zoom, which would also happen to prevent any residual double-tap/
+edge-gesture ambiguity — decided AGAINST this: it's an accessibility
+regression (disables pinch-zoom for low-vision users needing to read
+small UI text) and isn't actually needed here, since double-tap-zoom is
+already suppressed per-element via `touch-action: manipulation`/`none`
+(see part 3 above) and pinch-zoom is a different gesture from the ones
+those rules target — there was never an actual conflict to fix by
+disabling it. See `frontend/index.html`'s viewport `<meta>` comment for
+this same reasoning inline.
+
+**Verification:** re-ran the FULL existing CDP touch-gesture
+verification (tap-to-add, tap-and-drag-to-move, tap-then-tap-to-select,
+double-tap-to-edit, marquee-drag-select, multi-select toggle) after
+adding the `overscroll-behavior` CSS and the viewport-meta comment —
+identical pass results to before (no regression; these are additive
+CSS properties with no JS logic change). Separately confirmed via
+`getComputedStyle()` inspection in a live test-port browser session
+that `overscroll-behavior` reads back `none` on `html`/`body` and
+`contain` on `#timelineScroll`/`#mixerPanel`, and that `touch-action`
+reads back `none` on `.fader-track`/`.track-lane canvas`/`#rulerCanvas`
+exactly as intended. Full backend regression suite
+(`arm_mute_architecture`, `progressive_erasure`, `virtual_fader`) also
+re-run clean — none of this touched server code.
+
