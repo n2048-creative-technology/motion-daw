@@ -218,4 +218,26 @@ select, input {
 
 .learn-btn.learning { background: var(--danger); color: #fff; }
 
+kbd {
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 3px;
+  padding: 1px 5px;
+  font-family: monospace;
+  font-size: 11px;
+}
+
+/* Marquee-select rectangle while dragging over empty motion-lane space
+   (see timeline.js performMarqueeSelect()/updateMarqueeOverlay()).
+   position:fixed because the drag is tracked in VIEWPORT coordinates so
+   it can span multiple track canvases regardless of scroll position. */
+.marquee-overlay {
+  position: fixed;
+  border: 1px dashed var(--accent);
+  background: rgba(78, 154, 241, 0.12);
+  pointer-events: none;
+  z-index: 40;
+}
+
 a { color: var(--accent); }

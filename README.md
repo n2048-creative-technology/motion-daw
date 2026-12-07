@@ -1564,3 +1564,164 @@ web-daw/
     midi-detect.js       honest MIDI-architecture + amidi report
   package.json
 ```
+
+## Live-preview clearing fix, keyboard shortcuts, and point multi-selection (latest pass)
+
+### Bug fixed: stale points lingered on-screen during a recording pass
+
+**Symptom**: recording worked correctly (confirmed in prior passes — the
+saved/finalized data was always right), but the OLD curve for a track
+stayed visible, overlapping/interleaved with the growing live-preview
+points, until Stop/Pause finished the pass and reloaded the real result.
+
+**Root cause**: `frontend/js/app.js`'s `Ws.on('recording_sample', ...)`
+handler pushed each newly-captured `live_`-prefixed point into
+`track.curve.points` but never removed the track's PRE-EXISTING points
+first — a pure frontend rendering bug, the actual saved data was never
+affected.
+
+**Fix**: a new `clearedForPass` map (keyed by track id, reset on every
+new arm/disarm and whenever the real finalized result is pulled) tracks
+whether a track's one-time "clear what this pass is about to replace"
+step has run yet for the CURRENT pass. The first `recording_sample` for
+a track in a pass triggers it:
+- **Normal (non-punch) record**: clears ALL of the track's existing
+  points — matches what finalize does anyway, so the live view shows
+  exactly what finalize will ultimately produce.
+- **Punch-mode record** (`transportState.punchIn`/`punchOut` both set,
+  the same state already tracked from the `'armed'` WS message): only
+  points with `t` inside `[punchIn, punchOut)` are cleared; everything
+  outside the window is left completely untouched, matching the
+  punch-splice merge finalize performs server-side.
+- Clearing happens exactly ONCE per track per pass, not on every sample.
+- Tracks NOT currently being recorded are never touched by this logic —
+  verified unarmed tracks keep their full curve/playback unaffected.
+
+**Verified** via raw-CDP-driven headless Chrome against a real, running
+instance (not a reimplementation): armed a track with pre-existing
+points, streamed live MIDI samples over a real WebSocket connection, and
+inspected the actual `track.curve.points` app.js mutates (via a
+zero-production-code-change hook on `Timeline.drawMotionCurve`). Confirmed:
+old points gone after the first live sample (non-punch), only in-window
+points cleared with before/after-window points surviving untouched
+(punch mode), and an unarmed track's points completely unaffected during
+another track's pass.
+
+### Keyboard shortcuts (new — this app previously had zero keyboard handling)
+
+All shortcuts are suppressed while focus is in any text/number input,
+`<select>`, or contenteditable element (`isEditableFocus()` in
+`app.js`), so normal typing (a track name, a punch-in time, etc.) is
+never hijacked. A **⌨ Shortcuts** button next to the transport bar (and
+the `?` key) opens a small reference popover listing all of these.
+
+| Key | Action | Why this key |
+|---|---|---|
+| `Space` | Play / Stop toggle | Explicit ask; the universal DAW/media-player convention. `preventDefault()` suppresses the native space-activates-focused-button/page-scroll behavior so it never double-fires. |
+| `Enter` | Stop and return to start | Pro Tools convention for "stop + rewind to 0" as a single gesture. |
+| `R` | Toggle Record-arm | Plain letter, browser-safe (no reserved combo), common single-letter mnemonic. Deliberately NOT combined with Space so a stray Space during a take can't also re-arm/disarm. |
+| `Home` / `End` | Go to start / Go to end | Unambiguous OS-wide convention, matches the existing ⏮/⏭ buttons. |
+| `+` / `=` and `-` / `_` | Zoom in / out (horizontal) | Avoids `Ctrl+scroll`, which is reserved for native browser page zoom and would conflict. |
+| `\` | Zoom to fit | Matches the existing ⛶ "Fit all" button; memorable, non-conflicting. |
+| `I` / `O` | Mark punch-in / punch-out at the current playhead | Premiere/Avid-style in/out marking — faster than the numeric fields during a live take. Free keys in this app, no collision. |
+| `Delete` / `Backspace` | Delete every currently-selected automation point | Standard delete convention. |
+| `Ctrl`/`Cmd`+`A` | Select all automation points (every motion track) | Checked BEFORE the general modifier-bailout specifically so it can coexist with the native "select all text" meaning inside a focused input — `isEditableFocus()` still gates it, so Ctrl+A in a track-name field keeps doing the native thing. |
+| `Escape` | Clear point selection AND close the point-editor popover if open | One consistent "back out" key — matches the existing `peClose` button. |
+| `?` | Toggle the keyboard-shortcuts reference popover | Discoverability. |
+
+All other modifier combos (`Ctrl`/`Cmd`/`Alt` + anything else) are left
+alone on purpose, so browser-reserved shortcuts (`Ctrl+W`, `Ctrl+T`,
+`F5`, `F11`, OS zoom, etc.) are never intercepted.
+
+**Verified**: Space toggles play/stop and is confirmed suppressed while
+a text input has focus (typed a literal space character into a track
+name field, transport state unchanged); Home/End move the playhead;
+`?` opens/closes the reference popover; Ctrl+A selects all points
+outside any input and is confirmed to NOT fire (leaves native text
+selection alone) while a text input is focused.
+
+### Point multi-selection + delete (across one or many tracks)
+
+Extends the existing click/drag point-editing in `timeline.js`:
+
+- **Click an existing point** (no drag): **selects** it — replaces any
+  prior selection unless `Shift`/`Ctrl`/`Cmd` is held, in which case it's
+  added to/removed from the current selection. Chosen over the old
+  "click opens the editor" behavior because selection is now the more
+  common first action (it composes with Delete, more shift-clicks, or a
+  marquee-drag across tracks).
+- **Double-click an existing point**: opens the point-editor popover
+  (numeric time/value/interp + delete) — same popover as before, now a
+  deliberate "more detail" gesture instead of the default single-click.
+- **Click+drag an existing point**: repositions it (unchanged), and also
+  selects it as a side effect.
+- **Click empty lane space** (no drag): adds a new point (unchanged).
+- **Click+drag empty lane space**: marquee-selects every point — across
+  EVERY motion track whose lane the dragged rectangle overlaps, not just
+  the one it started in — that the rectangle encloses. Replaces the
+  current selection unless `Shift`/`Ctrl`/`Cmd` is held.
+- Selected points get a highlighted ring + white fill so they're obvious
+  at a glance across however many tracks are selected.
+- **Select all** (`Ctrl`/`Cmd`+`A` or the toolbar button): selects every
+  point in every motion track in the project (global scope, not just one
+  track).
+- **Clear selection** (`Escape` or the toolbar button): deselects
+  everything.
+- **Delete selected** (`Delete`/`Backspace` or the toolbar button,
+  disabled when nothing is selected): removes every selected point,
+  across however many tracks it spans, persisting each removal via the
+  existing `Api.deletePoint` per-point DELETE call. Points belonging to
+  a track that is CURRENTLY mid-recording-pass are safely skipped (left
+  selected, untouched) rather than deleted — editing a track's curve out
+  from under an in-progress live capture would create split-brain state
+  between the live-preview points and a mid-pass delete; the user is
+  told how many points were blocked and why.
+- Selection is transient UI state (not persisted to the project JSON),
+  same treatment as zoom level and punch range — resets on project
+  switch/reload.
+
+**Verified** via the same real-browser CDP harness: clicked a point on
+track A (selected), shift-clicked a point on track B (added, confirmed
+selection now spans 2 different track ids), pressed `Delete` (confirmed
+both removed from the LIVE project state AND persisted to disk via a
+fresh `GET /api/projects/:id`); Select All / Clear Selection toggled via
+both the toolbar buttons and `Ctrl+A`/`Escape`; confirmed `Ctrl+A` inside
+a focused track-name input does NOT trigger select-all-points;
+`Timeline.deleteSelected(['track0'])` with track0 passed as actively
+recording correctly reported `blockedCount:1, deletedCount:0` instead of
+deleting. Basic mouse editing (click-add, drag-move, double-click-edit,
+Escape-closes-editor) re-verified with no regression.
+
+### Additional UX improvements
+
+**Implemented** (low-risk, clearly beneficial):
+1. The keyboard shortcuts reference popover itself (discoverability for
+   everything above).
+2. Point multi-selection + bulk delete (the feature above) — previously
+   every point had to be deleted one at a time via the editor popover,
+   which was painful when cleaning up a bad take across several tracks.
+3. Visual selection highlighting on the curve canvas, so it's always
+   clear what's currently selected before hitting Delete.
+
+**Proposed, not implemented** (bigger changes Mauricio should weigh in
+on, described here for a future pass):
+1. **Undo/redo for point edits.** Currently every add/move/delete is
+   immediately persisted with no way to step back other than the
+   project-level "Revert to snapshot" (which discards EVERYTHING since
+   the last named snapshot, not just the last edit). A small undo stack
+   scoped to point edits (add/move/delete/multi-delete) would be a
+   meaningfully bigger change (needs to track inverse operations and
+   replay them against the server) — worth doing if point-editing
+   mistakes are a recurring pain point, but out of scope to just do
+   silently.
+2. **A "jump to next/previous point" shortcut per selected track**,
+   useful for navigating a dense automation curve without zooming in —
+   would need a sensible key (e.g. `[`/`]`, currently unused) and a
+   definition of "current track" (there's no single-track-focus concept
+   today, only per-track canvases) — flagged as a design decision, not
+   implemented.
+3. **Nudge selected point(s) with arrow keys** (fine-grained
+   time/value adjustment without a mouse) — natural pairing with the new
+   selection model, but needs a decision on step size and whether
+   Shift/Alt modify it (fine vs. coarse nudge), so left as a proposal
+   rather than guessed at.

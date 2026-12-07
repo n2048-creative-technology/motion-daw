@@ -83,6 +83,161 @@ const Timeline = (() => {
   let draggingPoint = null; // {trackId, pointId}
   let liveValues = {}; // trackId -> current live value (recording / playback) for mixer sync (handled in app.js, not here)
 
+  // ---- Point multi-selection (transient, not persisted) ----
+  // trackId -> Set<pointId>. Supports selecting across MULTIPLE tracks at
+  // once (click, shift/ctrl+click to add/remove, or a marquee-drag over
+  // empty lane space spanning several tracks — see attachMotionMouseHandlers
+  // below and performMarqueeSelect()). Reset on project switch, same
+  // transient-state treatment as zoom/punch-range/collapse state.
+  const selectedPoints = new Map();
+  let onSelectionChange = null; // callback() — fired whenever the selection set changes, so app.js can keep its toolbar buttons (Select All/Clear/Delete selected) in sync without polling.
+  // Marquee-drag state while the user drags on EMPTY lane space (not an
+  // existing point). Tracked in VIEWPORT (clientX/clientY) coordinates,
+  // not canvas-local ones, specifically so the drag can span MULTIPLE
+  // track canvases (a marquee started over track A's lane and released
+  // over track B's lane correctly selects points from both) — canvas-
+  // local coordinates would only ever make sense within the one canvas
+  // the mousedown originated on.
+  let marqueeDrag = null; // {trackId, canvas, startClientX, startClientY, moved, candidateT, candidateV}
+
+  function notifySelectionChange() { if (onSelectionChange) onSelectionChange(); }
+  function isSelected(trackId, pointId) {
+    const set = selectedPoints.get(trackId);
+    return !!(set && set.has(pointId));
+  }
+  function addToSelection(trackId, pointId) {
+    let set = selectedPoints.get(trackId);
+    if (!set) { set = new Set(); selectedPoints.set(trackId, set); }
+    set.add(pointId);
+  }
+  function toggleSelect(trackId, pointId) {
+    let set = selectedPoints.get(trackId);
+    if (!set) { set = new Set(); selectedPoints.set(trackId, set); }
+    if (set.has(pointId)) set.delete(pointId); else set.add(pointId);
+    if (set.size === 0) selectedPoints.delete(trackId);
+    render();
+    notifySelectionChange();
+  }
+  function selectOnly(trackId, pointId) {
+    selectedPoints.clear();
+    addToSelection(trackId, pointId);
+    render();
+    notifySelectionChange();
+  }
+  // Select every point across EVERY motion track in the current project
+  // (global scope, not just the currently-focused track) — matches "select
+  // all points across however many tracks" per spec.
+  function selectAll() {
+    selectedPoints.clear();
+    if (project) {
+      for (const track of project.motionTracks) {
+        for (const p of track.curve.points || []) addToSelection(track.id, p.id);
+      }
+    }
+    render();
+    notifySelectionChange();
+  }
+  function clearSelection() {
+    if (selectedPoints.size === 0) return;
+    selectedPoints.clear();
+    render();
+    notifySelectionChange();
+  }
+  function getSelectedPoints() {
+    const out = [];
+    for (const [trackId, set] of selectedPoints.entries()) {
+      for (const pointId of set) out.push({ trackId, pointId });
+    }
+    return out;
+  }
+  // If a just-persisted point's id changed (the 'local_' temp id swapped
+  // for the server-assigned id on add — see app.js onTimelineChange's
+  // 'motion-point-add' case), keep the selection pointed at the SAME
+  // visual point rather than silently losing it because the id it was
+  // keyed on no longer exists in track.curve.points.
+  function migratePointId(trackId, oldId, newId) {
+    const set = selectedPoints.get(trackId);
+    if (set && set.has(oldId)) { set.delete(oldId); set.add(newId); }
+  }
+  // Delete every currently-selected point, across however many tracks it
+  // spans, persisting each removal via the same onChange('motion-point-delete', ...)
+  // path a single mouse-driven delete already uses (Api.deletePoint under
+  // the hood — see app.js's onTimelineChange). Points belonging to a track
+  // in `activeRecordingTrackIds` (pass app.js's transportState.recordingTracks)
+  // are skipped — deleting out from under an in-progress live capture would
+  // create exactly the kind of split-brain state between live-preview
+  // points and persisted data this pass's OTHER fix (live-preview
+  // clearing) is designed to avoid. Returns {deletedCount, blockedCount}.
+  function deleteSelected(activeRecordingTrackIds) {
+    const recording = new Set(activeRecordingTrackIds || []);
+    let deletedCount = 0, blockedCount = 0;
+    for (const [trackId, set] of [...selectedPoints.entries()]) {
+      if (recording.has(trackId)) {
+        blockedCount += set.size;
+        continue; // leave these selected + untouched — see comment above
+      }
+      const track = project.motionTracks.find((t) => t.id === trackId);
+      if (!track) { selectedPoints.delete(trackId); continue; }
+      for (const pointId of set) {
+        const point = track.curve.points.find((p) => p.id === pointId);
+        if (!point) continue;
+        track.curve.points = track.curve.points.filter((p) => p.id !== pointId);
+        onChange('motion-point-delete', trackId, point);
+        deletedCount++;
+      }
+      selectedPoints.delete(trackId);
+    }
+    render();
+    notifySelectionChange();
+    return { deletedCount, blockedCount };
+  }
+
+  function marqueeOverlayEl() {
+    let elx = document.getElementById('marqueeOverlay');
+    if (!elx) {
+      elx = document.createElement('div');
+      elx.id = 'marqueeOverlay';
+      elx.className = 'marquee-overlay';
+      elx.style.display = 'none';
+      document.body.appendChild(elx);
+    }
+    return elx;
+  }
+  function updateMarqueeOverlay(x0, y0, x1, y1) {
+    const elx = marqueeOverlayEl();
+    elx.style.display = 'block';
+    elx.style.left = Math.min(x0, x1) + 'px';
+    elx.style.top = Math.min(y0, y1) + 'px';
+    elx.style.width = Math.abs(x1 - x0) + 'px';
+    elx.style.height = Math.abs(y1 - y0) + 'px';
+  }
+  function hideMarqueeOverlay() {
+    const elx = document.getElementById('marqueeOverlay');
+    if (elx) elx.style.display = 'none';
+  }
+  // Select every point (across every motion track) whose rendered pixel
+  // position falls within the viewport rectangle [x0,y0]-[x1,y1]. Uses
+  // each track's own canvas.getBoundingClientRect() so it's correct
+  // regardless of scroll position or which tracks are collapsed/expanded.
+  function performMarqueeSelect(x0, y0, x1, y1, replace) {
+    const left = Math.min(x0, x1), right = Math.max(x0, x1);
+    const top = Math.min(y0, y1), bottom = Math.max(y0, y1);
+    if (replace) selectedPoints.clear();
+    if (!project) return;
+    for (const track of project.motionTracks) {
+      const canvas = getMotionCanvas(track.id);
+      if (!canvas) continue;
+      const rect = canvas.getBoundingClientRect();
+      for (const p of track.curve.points || []) {
+        const px = rect.left + timeToX(p.t);
+        const py = rect.top + valueToY(p.v, track, canvas.height);
+        if (px >= left && px <= right && py >= top && py <= bottom) addToSelection(track.id, p.id);
+      }
+    }
+    render();
+    notifySelectionChange();
+  }
+
   // ---- per-track collapse/expand (independent of vertical zoom) ----
   // Transient UI state, not persisted to project JSON — same treatment as
   // horizontal/vertical zoom. DEFAULT IS COLLAPSED for every track (per
@@ -109,10 +264,11 @@ const Timeline = (() => {
   const container = () => document.getElementById('tracksContainer');
   const rulerCanvas = () => document.getElementById('rulerCanvas');
 
-  function init({ getProject, changeCb, seekCb, punchChangeCb }) {
+  function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb }) {
     onChange = changeCb;
     onSeek = seekCb;
     onPunchChange = punchChangeCb || null;
+    onSelectionChange = selectionChangeCb || null;
     document.getElementById('zoomRange').addEventListener('input', (e) => {
       pxPerSec = Number(e.target.value);
       render();
@@ -158,6 +314,42 @@ const Timeline = (() => {
       }
       rulerDrag = null;
     });
+
+    // ---- Marquee selection drag (global mousemove/mouseup, started from
+    // attachMotionMouseHandlers' mousedown-on-empty-space below) — kept
+    // here alongside the ruler's own window-level drag listeners since
+    // both need to track the mouse outside their originating canvas. ----
+    window.addEventListener('mousemove', (e) => {
+      if (!marqueeDrag) return;
+      marqueeDrag.moved = marqueeDrag.moved || Math.hypot(e.clientX - marqueeDrag.startClientX, e.clientY - marqueeDrag.startClientY) > 4;
+      if (marqueeDrag.moved) updateMarqueeOverlay(marqueeDrag.startClientX, marqueeDrag.startClientY, e.clientX, e.clientY);
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (!marqueeDrag) return;
+      if (marqueeDrag.moved) {
+        performMarqueeSelect(marqueeDrag.startClientX, marqueeDrag.startClientY, e.clientX, e.clientY, !(e.shiftKey || e.ctrlKey || e.metaKey));
+      } else if (marqueeDrag.pendingAddTrack && marqueeDrag.pendingAddCanvas) {
+        // Not a drag: resolve as the original "click empty space ->
+        // add point" behavior. Handled HERE (not in the per-canvas
+        // mouseup listener in attachMotionMouseHandlers) because this
+        // global listener was registered first (during init(), before
+        // any track canvases exist) and therefore always runs BEFORE
+        // any per-canvas listener on the same mouseup event — resolving
+        // it in the per-canvas listener would read marqueeDrag AFTER
+        // this handler had already nulled it out.
+        const track = marqueeDrag.pendingAddTrack;
+        const canvas = marqueeDrag.pendingAddCanvas;
+        const t = Math.max(0, xToTime(marqueeDrag.pendingAddX));
+        const v = yToValue(marqueeDrag.pendingAddY, track, canvas.height);
+        const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'linear' };
+        track.curve.points.push(point);
+        track.curve.points.sort((a, b) => a.t - b.t);
+        drawMotionCurve(canvas, track);
+        onChange('motion-point-add', track.id, point);
+      }
+      hideMarqueeOverlay();
+      marqueeDrag = null;
+    });
   }
 
   function setProject(p) {
@@ -181,6 +373,13 @@ const Timeline = (() => {
     project = p;
     if (isDifferentProject && (punchIn !== null || punchOut !== null)) {
       clearPunchRange();
+    }
+    // Point selection is transient UI state scoped to a session on a
+    // given project, same treatment as punch range above — a selection
+    // made in project A has no meaning once project B is loaded.
+    if (isDifferentProject && selectedPoints.size > 0) {
+      selectedPoints.clear();
+      notifySelectionChange();
     }
   }
   function setDuration(d) { durationSec = Math.max(10, d); render(); }
@@ -672,9 +871,22 @@ const Timeline = (() => {
     for (const p of pts) {
       const x = timeToX(p.t);
       const y = valueToY(p.v, track, h);
+      const selected = isSelected(track.id, p.id);
+      // Selected points get a highlight ring (larger radius, accent-
+      // colored outline) in addition to their normal fill, so a glance
+      // across potentially several tracks' worth of lanes makes it
+      // immediately clear which points are currently selected.
+      if (selected) {
+        ctx.beginPath();
+        ctx.arc(x, y, 8, 0, Math.PI * 2);
+        ctx.strokeStyle = '#4e9af1';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
       ctx.beginPath();
       ctx.arc(x, y, 5, 0, Math.PI * 2);
-      ctx.fillStyle = track.color;
+      ctx.fillStyle = selected ? '#ffffff' : track.color;
       ctx.fill();
       ctx.strokeStyle = '#000';
       ctx.stroke();
@@ -691,8 +903,34 @@ const Timeline = (() => {
     return null;
   }
 
+  // Point-editing + multi-selection interaction model (see header comment
+  // + the "Point multi-selection" section above for the full design):
+  //   - Click an EXISTING point (no drag): SELECTS it (replacing any prior
+  //     selection unless Shift/Ctrl/Cmd is held, in which case it's added
+  //     to/removed from the current multi-track selection). Chosen over
+  //     "click opens the editor" because selection is now the more common
+  //     action (so it can be followed by Delete, or extended with more
+  //     shift-clicks/marquee-drags across tracks) — opening the numeric
+  //     editor for a single point is now a deliberate DOUBLE-click, a
+  //     discoverable and standard "more detail" gesture.
+  //   - Double-click an existing point: opens the point-editor popover
+  //     (numeric time/value/interp entry + delete), same popover as before.
+  //   - Click+drag an existing point: repositions it (unchanged), and also
+  //     selects it as a side effect (so you immediately see what you just
+  //     moved highlighted).
+  //   - Click EMPTY lane space (no drag): adds a new point there (unchanged
+  //     prior behavior) — still the primary quick-add gesture.
+  //   - Click+drag EMPTY lane space: marquee-selects every point (across
+  //     every motion track whose lane the rectangle overlaps) the dragged
+  //     rectangle encloses, instead of adding+dragging a new point — see
+  //     performMarqueeSelect() + the window-level mousemove/mouseup pair
+  //     registered in init(). Distinguishing "about to add a point" vs
+  //     "about to marquee-select" is done by movement distance, exactly
+  //     the same threshold-based click-vs-drag disambiguation already used
+  //     for existing points and the ruler's punch-drag.
   function attachMotionMouseHandlers(canvas, lane, track) {
     let dragState = null; // {point, moved}
+    let pendingAdd = null; // {x, y, startClientX, startClientY} — mousedown on empty space, not yet resolved to add-point vs marquee-select
 
     canvas.addEventListener('mousedown', (e) => {
       const rect = canvas.getBoundingClientRect();
@@ -702,16 +940,21 @@ const Timeline = (() => {
       if (hit) {
         dragState = { point: hit, moved: false };
       } else {
-        // add new point
-        const t = Math.max(0, xToTime(x));
-        const v = yToValue(y, track, canvas.height);
-        const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'linear' };
-        track.curve.points.push(point);
-        track.curve.points.sort((a, b) => a.t - b.t);
-        drawMotionCurve(canvas, track);
-        onChange('motion-point-add', track.id, point);
-        dragState = { point, moved: true, isNew: true };
+        // Don't add the point immediately — wait to see if this resolves
+        // to a plain click (add point, prior behavior) or a drag (marquee
+        // select, new behavior). See marqueeDrag's window-level
+        // mousemove/mouseup handlers registered in init().
+        pendingAdd = { x, y };
+        marqueeDrag = { startClientX: e.clientX, startClientY: e.clientY, moved: false, pendingAddTrack: track, pendingAddCanvas: canvas, pendingAddX: x, pendingAddY: y };
       }
+    });
+
+    canvas.addEventListener('dblclick', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const hit = findPointNear(track, x, y, canvas.height);
+      if (hit) openPointEditor(track, hit, canvas);
     });
 
     canvas.addEventListener('mousemove', (e) => {
@@ -726,17 +969,24 @@ const Timeline = (() => {
       drawMotionCurve(canvas, track);
     });
 
-    window.addEventListener('mouseup', () => {
-      if (!dragState) return;
-      if (dragState.moved && !dragState.isNew) {
-        onChange('motion-point-update', track.id, dragState.point);
-      } else if (dragState.moved && dragState.isNew) {
-        // already added via point-add; send a follow-up update with final pos
-        onChange('motion-point-update', track.id, dragState.point);
-      } else if (!dragState.moved) {
-        openPointEditor(track, dragState.point, canvas);
+    window.addEventListener('mouseup', (e) => {
+      if (dragState) {
+        if (dragState.moved && !dragState.isNew) {
+          onChange('motion-point-update', track.id, dragState.point);
+          selectOnly(track.id, dragState.point.id); // see interaction-model comment: a drag also selects what you moved
+        } else if (dragState.moved && dragState.isNew) {
+          onChange('motion-point-update', track.id, dragState.point);
+          selectOnly(track.id, dragState.point.id);
+        } else if (!dragState.moved) {
+          // Plain click on an existing point: SELECT (toggle-add with
+          // Shift/Ctrl/Cmd, replace otherwise) — see interaction-model
+          // comment above. No longer opens the editor directly.
+          if (e.shiftKey || e.ctrlKey || e.metaKey) toggleSelect(track.id, dragState.point.id);
+          else selectOnly(track.id, dragState.point.id);
+        }
+        dragState = null;
       }
-      dragState = null;
+      pendingAdd = null; // actual resolution of pendingAdd happens in the global marqueeDrag mouseup handler (init()) — see its comment for why
     });
   }
 
@@ -762,6 +1012,8 @@ const Timeline = (() => {
     document.getElementById('peDelete').onclick = () => {
       track.curve.points = track.curve.points.filter((p) => p.id !== point.id);
       onChange('motion-point-delete', track.id, point);
+      const set = selectedPoints.get(track.id);
+      if (set) { set.delete(point.id); if (set.size === 0) selectedPoints.delete(track.id); notifySelectionChange(); }
       pop.style.display = 'none';
       render();
     };
@@ -803,5 +1055,6 @@ const Timeline = (() => {
   return {
     init, setProject, setDuration, setPlayhead, render, drawMotionCurve,
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
+    selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
   };
 })();

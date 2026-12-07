@@ -11,6 +11,22 @@
   // recording pass (see Ws.on('recording_sample') below). Cleared once the
   // server's finalized/resampled result is pulled in by reloadCurvesIfRecorded.
   let livePreviewPointIds = {};
+  // BUGFIX (live-preview old-points-not-cleared-until-pass-finishes):
+  // trackId -> true once we've performed the one-time "clear this track's
+  // stale pre-pass points" step for the CURRENT recording pass. Without
+  // this, Ws.on('recording_sample') below used to just PUSH new live_
+  // points into track.curve.points on top of whatever was already there
+  // from before recording started, so the live view showed old+new
+  // points overlapping/interleaved until Stop/Pause called
+  // reloadCurvesIfRecorded() and wiped local state. Now, the FIRST
+  // recording_sample for a given track in a pass triggers a one-time
+  // local removal of the points that finalize will eventually replace
+  // anyway (the whole curve for a normal full-pass record, or only the
+  // [punchIn, punchOut) slice for a punch-mode record) — so what's
+  // rendered DURING the pass already matches what finalize will
+  // ultimately produce. Reset to {} every time a new pass arms (see
+  // Ws.on('armed')) and whenever we pull the real finalized result.
+  let clearedForPass = {};
   // ---- Real-time per-track recording-activity feedback (lightweight) ----
   // trackId -> { count, lastValue, lastMs } for the CURRENT recording
   // pass. Driven by 'armed' (pass starts/tracks list changes) and
@@ -106,6 +122,7 @@
     el('currentProjectLabel').textContent = `Project: ${project.name}`;
     updateAddMotionTrackButton();
     livePreviewPointIds = {};
+    clearedForPass = {};
     el('btnDeleteProject').disabled = false;
     await refreshSnapshotStatus();
   }
@@ -240,6 +257,7 @@
           const track = project.motionTracks.find((t) => t.id === trackId);
           const idx = track.curve.points.findIndex((p) => p.id === data.id);
           if (idx >= 0) track.curve.points[idx] = saved;
+          Timeline.migratePointId(trackId, data.id, saved.id); // keep selection pointed at the same point across the temp-id -> server-id swap
           break;
         }
         case 'motion-point-update': {
@@ -372,6 +390,7 @@
       if (local) local.curve = freshTrack.curve;
     }
     livePreviewPointIds = {};
+    clearedForPass = {};
     Timeline.render();
     disarmRecord();
   }
@@ -424,6 +443,226 @@
     recordArmed = false;
     el('btnRecord').classList.remove('armed');
     Ws.send({ type: 'disarm_record' });
+  }
+
+  // ---- Keyboard shortcuts ----
+  // Pending punch-in marker set by the 'I' shortcut while punch-out ('O')
+  // hasn't been pressed yet this gesture — see markPunchIn/markPunchOut.
+  let pendingPunchIn = null;
+
+  function markPunchIn() {
+    if (!project) return;
+    pendingPunchIn = transportState.position;
+    const existing = Timeline.getPunchRange();
+    if (existing && existing.punchOut > pendingPunchIn) {
+      // Already have a punch-out from before: re-mark just the in-point,
+      // keep the existing out-point, apply immediately.
+      Timeline.setPunchRange(pendingPunchIn, existing.punchOut);
+    } else {
+      // No valid out-point yet: just reflect the in-point into the field
+      // so it's visible, full range gets applied once 'O' is pressed.
+      el('punchInInput').value = pendingPunchIn.toFixed(2);
+    }
+  }
+
+  function markPunchOut() {
+    if (!project) return;
+    const t1 = transportState.position;
+    const existing = Timeline.getPunchRange();
+    const t0 = pendingPunchIn !== null ? pendingPunchIn
+      : (existing ? existing.punchIn : Number(el('punchInInput').value));
+    if (!(t0 >= 0) || t1 <= t0) {
+      alert('Punch-out (O) must come after a punch-in (I) mark — press I first at an earlier playhead position.');
+      return;
+    }
+    Timeline.setPunchRange(t0, t1);
+    pendingPunchIn = null;
+  }
+
+  function zoomBy(factor) {
+    const range = el('zoomRange');
+    const next = Math.round(Math.min(Number(range.max), Math.max(Number(range.min), Number(range.value) * factor)));
+    range.value = String(next);
+    range.dispatchEvent(new Event('input'));
+  }
+
+  // True while focus is somewhere the Space/R/I/O/etc. keys should type
+  // normally instead of triggering a transport shortcut — any text/number
+  // input, a <select>, or a contenteditable element. Checked by tag/type
+  // on document.activeElement, not by guessing from the key target, so it
+  // stays correct regardless of which element technically received the
+  // keydown (inputs/selects always receive their own keydown first).
+  function isEditableFocus() {
+    const a = document.activeElement;
+    if (!a) return false;
+    const tag = a.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'INPUT') {
+      // color/checkbox/range/button/file inputs don't consume Space as
+      // text, but a bare Space on a focused checkbox/button natively
+      // toggles/clicks it (browser default) — treat ALL focused inputs
+      // as "editable" so a shortcut never double-fires alongside that
+      // native behavior, matching the task's "typing a punch-in time
+      // value" example and the general principle of never stealing
+      // keystrokes from a focused form control.
+      return true;
+    }
+    if (a.isContentEditable) return true;
+    return false;
+  }
+
+  // Keyboard shortcut scheme (DAW-convention-aligned; see README
+  // "Keyboard shortcuts" section for the full rationale per key and the
+  // in-UI reference opened by the '?' button next to the transport):
+  //   Space        Play / Stop toggle (the universal DAW/media-player key)
+  //   Enter        Stop and return to start (Pro Tools convention)
+  //   R            Toggle Record-arm (plain letter, browser-safe, common
+  //                single-letter mnemonic; NOT combined with Space so a
+  //                stray Space during recording can't also re-arm/disarm)
+  //   Home / End   Go to start / Go to end (unambiguous, OS-wide convention)
+  //   + / =        Zoom in (horizontal);  -  Zoom out (avoids Ctrl+scroll,
+  //                which is reserved for native browser page zoom)
+  //   \            Zoom to fit (matches the existing ⛶ "Fit all" button)
+  //   I / O        Mark punch-in / punch-out at the current playhead
+  //                (Premiere/Avid-style in/out marking, quicker than the
+  //                numeric fields during a live take)
+  //   Delete /     Delete every currently-selected automation point
+  //   Backspace    (across however many tracks the selection spans) —
+  //                see timeline.js's point multi-selection model.
+  //   Ctrl/Cmd+A   Select ALL automation points, across every motion
+  //                track in the project. Deliberately checked BEFORE the
+  //                "ignore modifier combos" early-return below (unlike
+  //                every other shortcut here) specifically so it can
+  //                exist alongside the native "select all text" meaning
+  //                Ctrl+A has inside a focused text field — isEditableFocus()
+  //                still gates it first, so Ctrl+A in a track-name input
+  //                keeps doing the native thing, and only fires the
+  //                app's select-all-points behavior when focus is NOT in
+  //                an editable field (e.g. on the timeline/canvas area).
+  //   Escape       Clear point selection AND close the point-editor
+  //                popover if open — one consistent "back out" key.
+  //   ?            Open/close the keyboard-shortcuts reference popover
+  // All of the above are suppressed while focus is in any text/number
+  // input, <select>, or contenteditable element (isEditableFocus()) so
+  // normal typing (e.g. a track name, a punch time) is never hijacked.
+  function handleKeydown(e) {
+    if (isEditableFocus()) return; // let the field handle it normally
+    // Ctrl/Cmd+A (select all points) is checked here, BEFORE the general
+    // modifier-combo bailout below — see the scheme comment above for why.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === 'a' || e.key === 'A')) {
+      e.preventDefault();
+      Timeline.selectAll();
+      return;
+    }
+    // Modifier combos are otherwise out of scope for this scheme (no
+    // other Ctrl/Alt/Meta chords defined) — ignore them so e.g. Ctrl+R
+    // (browser reload) and Cmd+Plus (OS zoom) are never intercepted or
+    // double-handled.
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    switch (e.key) {
+      case ' ':
+        e.preventDefault(); // stop native space-activates-focused-button / page-scroll
+        if (transportState.state === 'playing' || transportState.state === 'recording') stop();
+        else play();
+        break;
+      case 'Enter':
+        e.preventDefault();
+        stop();
+        gotoStart();
+        break;
+      case 'r':
+      case 'R':
+        e.preventDefault();
+        toggleRecord();
+        break;
+      case 'Home':
+        e.preventDefault();
+        gotoStart();
+        break;
+      case 'End':
+        e.preventDefault();
+        gotoEnd();
+        break;
+      case '+':
+      case '=':
+        e.preventDefault();
+        zoomBy(1.25);
+        break;
+      case '-':
+      case '_':
+        e.preventDefault();
+        zoomBy(0.8);
+        break;
+      case '\\':
+        e.preventDefault();
+        Timeline.fitAll();
+        break;
+      case 'i':
+      case 'I':
+        e.preventDefault();
+        markPunchIn();
+        break;
+      case 'o':
+      case 'O':
+        e.preventDefault();
+        markPunchOut();
+        break;
+      case 'Delete':
+      case 'Backspace':
+        e.preventDefault();
+        deleteSelectedPoints();
+        break;
+      case 'Escape':
+        e.preventDefault();
+        Timeline.clearSelection();
+        // Also close the point-editor popover if it's open, so Escape
+        // has one consistent "back out of whatever I'm doing" meaning
+        // (matches the existing peClose button's behavior).
+        { const pop = el('pointEditor'); if (pop && pop.style.display !== 'none') pop.style.display = 'none'; }
+        break;
+      case '?':
+        e.preventDefault();
+        toggleShortcutsPopover();
+        break;
+      default:
+        break;
+    }
+  }
+
+  function toggleShortcutsPopover() {
+    const pop = el('shortcutsPopover');
+    const show = pop.style.display === 'none';
+    pop.style.display = show ? 'block' : 'none';
+  }
+
+  // ---- Point multi-selection toolbar (Select All / Clear selection /
+  // Delete selected) — see timeline.js's selection model. Buttons live in
+  // the timeline toolbar (#timelineToolbar, index.html) alongside zoom
+  // controls; kept enabled/disabled based on whether anything is
+  // currently selected so it's obvious at a glance whether "Delete
+  // selected" would do anything. ----
+  function updateSelectionButtons() {
+    const count = Timeline.getSelectedPoints().length;
+    const btn = el('btnDeleteSelected');
+    if (btn) {
+      btn.disabled = count === 0;
+      btn.textContent = count > 0 ? `Delete selected (${count})` : 'Delete selected';
+    }
+  }
+
+  function deleteSelectedPoints() {
+    if (!project) return;
+    // Points belonging to a track CURRENTLY mid-recording-pass are never
+    // deleted — editing data out from under an in-progress live capture
+    // would create split-brain state between the live-preview points
+    // (see the recording_sample handler's clearedForPass logic above)
+    // and a mid-pass delete. Timeline.deleteSelected() skips those and
+    // reports how many it had to leave alone so we can tell the user.
+    const { deletedCount, blockedCount } = Timeline.deleteSelected(transportState.recordingTracks);
+    if (blockedCount > 0) {
+      alert(`${blockedCount} selected point(s) belong to a track that's currently recording and were NOT deleted (can't edit a track mid-pass). Stop/disarm recording first, then delete them.`);
+    }
+    updateSelectionButtons();
   }
 
   function startRaf() {
@@ -658,6 +897,13 @@
       else enableWebMidi();
     });
 
+    document.addEventListener('keydown', handleKeydown);
+    el('btnShortcuts').addEventListener('click', toggleShortcutsPopover);
+    el('shortcutsPopoverClose').addEventListener('click', () => { el('shortcutsPopover').style.display = 'none'; });
+    el('btnSelectAllPoints').addEventListener('click', () => Timeline.selectAll());
+    el('btnClearSelection').addEventListener('click', () => Timeline.clearSelection());
+    el('btnDeleteSelected').addEventListener('click', deleteSelectedPoints);
+
     el('btnSerialRefresh').addEventListener('click', refreshSerialPorts);
     el('btnSerialConnect').addEventListener('click', toggleSerialConnect);
     el('btnPlaybackServiceStart').addEventListener('click', startPlaybackService);
@@ -718,6 +964,31 @@
       if (!project) return;
       const track = project.motionTracks.find((t) => t.id === msg.trackId);
       if (!track) return;
+      // BUGFIX (live-preview old-points-not-cleared-until-pass-finishes):
+      // one-time, per-track-per-pass removal of the points THIS pass is
+      // about to replace, done on the first live sample so the rest of
+      // the pass's growing live_ points aren't rendered overlapping/
+      // interleaved with stale pre-pass data. Mirrors what finalize will
+      // actually do server-side at Stop/Pause:
+      //  - punch mode (transportState.punchIn/punchOut both set, the same
+      //    state the 'armed' handler already tracks): only drop points
+      //    whose t falls within [punchIn, punchOut) — everything outside
+      //    the punch window is preserved untouched, exactly as finalize
+      //    preserves it via the punch-splice merge (server/curve.js).
+      //  - normal full-pass mode: drop ALL of this track's existing
+      //    points — finalize fully replaces the curve in that case too.
+      // Tracks NOT in this pass (any other track) are never touched here.
+      if (!clearedForPass[track.id]) {
+        const punchActive = transportState.punchIn !== null && transportState.punchIn !== undefined &&
+          transportState.punchOut !== null && transportState.punchOut !== undefined;
+        if (punchActive) {
+          const { punchIn, punchOut } = transportState;
+          track.curve.points = (track.curve.points || []).filter((p) => p.t < punchIn || p.t >= punchOut);
+        } else {
+          track.curve.points = [];
+        }
+        clearedForPass[track.id] = true;
+      }
       const pointId = 'live_' + Math.random().toString(36).slice(2);
       track.curve.points.push({ id: pointId, t: msg.t, v: msg.v, interp: track.curve.defaultInterp || 'linear' });
       track.curve.points.sort((a, b) => a.t - b.t);
@@ -749,8 +1020,11 @@
       if (msg.punchOut !== undefined) transportState.punchOut = msg.punchOut;
       // New arming pass (or disarm): reset per-track activity counters so
       // a previous pass's sample count doesn't linger and mislead about
-      // whether THIS pass is actually capturing anything.
+      // whether THIS pass is actually capturing anything. Also reset the
+      // live-preview-clear bookkeeping (see clearedForPass above) so the
+      // NEXT pass's first sample per track does its one-time clear again.
       recActivity = {};
+      clearedForPass = {};
       renderAllRecActivity();
     });
     // Periodic repaint so the 'live' dot state decays back to 'armed-idle'
@@ -770,7 +1044,7 @@
       loadProject(project.id);
     });
 
-    Timeline.init({ getProject: () => project, changeCb: onTimelineChange, seekCb: onSeek, punchChangeCb: onPunchChange });
+    Timeline.init({ getProject: () => project, changeCb: onTimelineChange, seekCb: onSeek, punchChangeCb: onPunchChange, selectionChangeCb: updateSelectionButtons });
   }
 
   // Same as reloadCurvesIfRecorded() but safe to call even when the
@@ -784,6 +1058,7 @@
       if (local) local.curve = freshTrack.curve;
     }
     livePreviewPointIds = {};
+    clearedForPass = {};
     Timeline.render();
     disarmRecord();
   }
