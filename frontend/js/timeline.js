@@ -790,6 +790,9 @@ const Timeline = (() => {
           <button data-action="replace">Replace file</button>
         </div>
         <div class="row" style="font-size:10px;color:#8b909c">${track.fileName ? escapeAttr(track.fileName) : '(no file)'}</div>
+        <div class="row">
+          <button data-action="delete" style="font-size:11px;color:#e15555">Delete track</button>
+        </div>
       </div>
       <div class="row">
         <label style="font-size:11px" title="Mute: excludes this track from Web Audio playback"><input type="checkbox" data-field="muted" ${track.muted ? 'checked' : ''}/> Mute</label>
@@ -800,6 +803,14 @@ const Timeline = (() => {
     head.querySelector('[data-field="muted"]').addEventListener('change', (e) => {
       track.muted = e.target.checked;
       onChange('audio', track.id, { muted: track.muted });
+    });
+    const deleteBtn = head.querySelector('[data-action="delete"]');
+    if (deleteBtn) deleteBtn.addEventListener('click', () => {
+      // Same confirm-then-delete pattern as motion tracks' "Delete track"
+      // button — previously audio tracks could only be REPLACED, never
+      // actually removed. Deleting also removes the track's audio file
+      // on disk (server-side, see project-store.js's deleteAudioTrack).
+      if (confirm(`Delete audio track "${track.name}"? This also removes its audio file.`)) onChange('audio-delete', track.id, {});
     });
     const replaceBtn = head.querySelector('[data-action="replace"]');
     if (replaceBtn) replaceBtn.addEventListener('click', () => {

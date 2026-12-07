@@ -183,6 +183,17 @@ app.patch('/api/projects/:id/audio-tracks/:trackId', (req, res) => {
   }
 });
 
+app.delete('/api/projects/:id/audio-tracks/:trackId', (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  // Mirrors DELETE /api/projects/:id/motion-tracks/:trackId below, plus
+  // the audio-file cleanup motion tracks don't need — see
+  // project-store.js's deleteAudioTrack() for the file-removal logic.
+  store.deleteAudioTrack(doc, req.params.trackId);
+  store.saveProject(doc);
+  res.json({ ok: true });
+});
+
 app.post('/api/projects/:id/audio-tracks/:trackId/markers', (req, res) => {
   const doc = store.loadProject(req.params.id);
   if (!doc) return res.status(404).json({ error: 'not found' });

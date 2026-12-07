@@ -2430,3 +2430,106 @@ carved out for two buttons. Confirmed `.brand` remains completely
 absent from the served HTML; confirmed `document.title` (browser tab
 title) is unaffected.
 
+## Track name font-size no longer shrinks with vertical zoom
+
+The track-head's font-size scales down as vertical zoom shrinks (see
+`headScale()` in `timeline.js`, floor 0.65x against an 11px base, i.e.
+~7px) — a reasonable degrade for secondary controls (checkboxes, min/
+max fields) but it also shrank the `.track-name-trigger` button's text
+via `font-size: inherit`, making the track NAME itself illegible at
+anything but the largest zoom. Fixed with a flat `font-size: 13px` on
+`.track-name-trigger` specifically, independent of the head's own
+scaled font-size — the name stays legible at any vertical zoom level,
+while every other secondary control in the head still degrades as
+before.
+
+## Zoom resets to an optimum fit on page/project load
+
+"The page zoom should reset to an optimum on page load." Previously,
+loading/switching projects kept whatever horizontal/vertical zoom was
+already set — either the hardcoded defaults on first page load, or
+whatever a PREVIOUS project happened to leave the sliders at.
+
+Fix: `loadProject()` now calls `Timeline.fitAll()` — the same
+computation the existing "⛶ Fit all" button runs — right after a
+project's data loads, on EVERY load (not just the first), so switching
+between projects of very different lengths/track-counts also gets a
+correctly-fit zoom each time instead of inheriting the previous
+project's leftover zoom state.
+
+**Verified**: manually forced the zoom sliders to extreme/arbitrary
+values (300 px/sec horizontal, 1.0 vertical) via a disposable test-port
+session, then loaded a real project — confirmed the zoom was NOT left
+at those forced values, landing instead on the same computed optimum
+`fitAll()` produces (10 px/sec — hit the zoom floor for this project's
+duration — and 0.4 vertical for its track count), proving a genuine
+recomputation rather than a no-op.
+
+## Jog/scrub the timeline with arrow keys
+
+Proposed and implemented a keyboard-first jog/scrub scheme, after
+confirming the gap directly: previously the ONLY ways to move the
+playhead were clicking the ruler (imprecise) or Home/End (jump straight
+to the absolute start/end) — nothing in between for fine-grained
+positioning. Horizontal panning of the timeline VIEW independent of the
+playhead was already available for free via `#timelineScroll`'s native
+`overflow:auto` (trackpad swipe, scrollbar drag, shift+wheel all
+already worked, no change needed there).
+
+Added `nudgePlayhead(deltaSeconds)` in `app.js`, wired to:
+- **←/→** — jog the playhead by 0.5s (`JOG_STEP_FINE`)
+- **Shift+←/→** — jog by 5s (`JOG_STEP_COARSE`)
+
+Reuses `AudioEngine.gotoPosition()` exactly as `gotoStart()`/`gotoEnd()`/
+the ruler's click-to-seek already do — which means jogging DURING active
+playback correctly keeps playing from the new position (a true jog
+while listening), while jogging while stopped/paused just relocates, no
+special-casing needed. Clamped to `[0, project end]` so jogging can't
+run the playhead negative or past the end of known content. Suppressed
+while any text/number input has focus, per the existing
+`isEditableFocus()` guard every other shortcut already respects.
+
+**Verified** against the live server via headless Chrome: fine jog
+(+0.5s) and coarse jog (Shift, +5s/-5s) both produced the exact expected
+time deltas; jogging left repeatedly from `t=0` stayed correctly clamped
+at `00:00.000` every time, never going negative; confirmed the arrow
+key is correctly suppressed when a real form field (not a `display:none`
+one — that has its own unrelated `.focus()` quirk in headless Chrome,
+worth noting for future test-writing) actually has focus, matching the
+same guard Space/R/Home/End etc. already use.
+
+## Audio tracks can now be deleted, not just replaced
+
+"Allow deleting audiotracks, now they can only be replaced." Motion
+tracks already had a "Delete track" button (confirm-then-delete); audio
+tracks only had "Replace file" — no way to actually remove one.
+
+Added, mirroring the motion-track pattern exactly:
+- **Server**: `DELETE /api/projects/:id/audio-tracks/:trackId`
+  (`server/index.js`) → `project-store.js`'s new `deleteAudioTrack(doc,
+  trackId)`, which removes the track from `doc.audioTracks` AND its
+  associated audio file on disk (if any) — each file is named
+  `<trackId>-<originalFilename>`, so there's no risk of a delete
+  touching another track's file. Safe to call on a track that was never
+  uploaded a file (added via "+ Audio track" but left empty) or whose
+  file is already missing — file removal is wrapped and non-fatal,
+  matching `deleteProject`'s existing "best-effort cleanup, never block
+  on it" posture elsewhere in this file.
+- **Client**: `Api.deleteAudioTrack()` (`api.js`), a new `audio-delete`
+  case in `onTimelineChange` (`app.js` — also calls
+  `AudioEngine.unloadTrack()` so the decoded buffer doesn't linger), and
+  a "Delete track" button in the audio track head (`timeline.js`) with
+  the same `confirm("Delete audio track ...? This also removes its
+  audio file.")` guard motion tracks already use.
+
+**Verified** two ways: (1) a raw server-level test — created a
+throwaway project, uploaded a real file to a new audio track, confirmed
+the file existed on disk, deleted the track via the REST endpoint,
+confirmed the file was gone from disk AND the track was gone from the
+project doc; (2) a full UI-driven headless-Chrome test — loaded a
+throwaway project (not `test01`), added an audio track, found and
+clicked the ACTUAL "Delete track" button in the rendered DOM (not a
+direct API call), confirmed the row disappeared from the page AND the
+server-side doc no longer listed the track. Both throwaway test
+projects were deleted afterward; `test01`'s own data was never touched
+by this verification pass.

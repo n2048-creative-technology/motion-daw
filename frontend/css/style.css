@@ -177,7 +177,14 @@ select, input {
   padding: 2px 4px;
   flex: 1;
   text-align: left;
-  font-size: inherit;
+  /* Fixed, NOT font-size:inherit — the track-head's own font-size is
+     deliberately scaled down as vertical zoom shrinks (see timeline.js's
+     headScale(), floor 0.65x = ~7px at an 11px base), which is a
+     reasonable degrade for secondary controls (checkboxes, min/max
+     fields) but made the track NAME itself too small to read even at
+     moderate zoom. Kept legible at a fixed size regardless of vertical
+     zoom level. */
+  font-size: 13px;
   color: var(--text);
   cursor: pointer;
   overflow: hidden;

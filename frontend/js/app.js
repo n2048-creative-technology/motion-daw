@@ -158,6 +158,13 @@
     for (const track of project.audioTracks) AudioEngine.setMuted(track.id, !!track.muted);
     Timeline.setProject(project);
     Timeline.setDuration(Math.max(AudioEngine.longestDuration(), maxCurveTime() + 5, 60));
+    // Reset zoom to an optimum fit on load, rather than leaving whatever
+    // horizontal/vertical zoom was left over from a previous
+    // project/session (or the hardcoded default). Same computation the
+    // "⛶ Fit all" button already runs — just triggered automatically
+    // here so every project opens at a sensible, full-overview zoom
+    // without the user needing to click it manually first.
+    Timeline.fitAll();
     Timeline.render();
     Mixer.render(project);
     Mixer.setVisible(el('mixerToggle').checked);
@@ -293,6 +300,16 @@
           Timeline.render();
           Mixer.render(project);
           updateAddMotionTrackButton();
+          break;
+        case 'audio-delete':
+          await Api.deleteAudioTrack(project.id, trackId);
+          project.audioTracks = project.audioTracks.filter((t) => t.id !== trackId);
+          // AudioEngine holds a decoded buffer per track id — drop it
+          // too, matching unloadTrack's existing use elsewhere (e.g. on
+          // a project reload), so nothing stale lingers in memory.
+          AudioEngine.unloadTrack(trackId);
+          Timeline.render();
+          Mixer.render(project);
           break;
         case 'motion-point-add': {
           const saved = await Api.addPoint(project.id, trackId, { t: data.t, v: data.v, interp: data.interp });
@@ -448,6 +465,27 @@
     AudioEngine.gotoPosition(end);
     setPosition(end);
     Ws.send({ type: 'goto_end', end });
+  }
+
+  // ---- Jog/scrub the playhead by a small step (Left/Right arrow keys,
+  // Shift+Left/Right for a coarser step — see handleKeydown). Deliberately
+  // keyboard-first per Mauricio's request, no new UI chrome: this is the
+  // one sensible way to move the playhead a small amount without either
+  // an imprecise ruler-click or jumping all the way to start/end.
+  // AudioEngine.gotoPosition() already does the right thing whether
+  // transport is currently playing (relocates and keeps playing — a true
+  // jog while listening) or stopped/paused (just relocates) — reused
+  // as-is, same as gotoStart/gotoEnd/onSeek above. Clamped to
+  // [0, known project end] so jogging can't run the playhead negative
+  // or past the end of the content. ----
+  const JOG_STEP_FINE = 0.5;   // seconds, plain Left/Right
+  const JOG_STEP_COARSE = 5;   // seconds, Shift+Left/Right
+  function nudgePlayhead(deltaSeconds) {
+    const end = AudioEngine.longestDuration() || maxCurveTime() || 0;
+    const target = Math.max(0, end > 0 ? Math.min(end, transportState.position + deltaSeconds) : transportState.position + deltaSeconds);
+    AudioEngine.gotoPosition(target);
+    setPosition(target);
+    Ws.send({ type: transportState.state === 'playing' || transportState.state === 'recording' ? 'transport_position' : 'pause', position: target });
   }
 
   let recordArmed = false;
@@ -625,6 +663,14 @@
       case 'End':
         e.preventDefault();
         gotoEnd();
+        break;
+      case 'ArrowLeft':
+        e.preventDefault();
+        nudgePlayhead(e.shiftKey ? -JOG_STEP_COARSE : -JOG_STEP_FINE);
+        break;
+      case 'ArrowRight':
+        e.preventDefault();
+        nudgePlayhead(e.shiftKey ? JOG_STEP_COARSE : JOG_STEP_FINE);
         break;
       case '+':
       case '=':

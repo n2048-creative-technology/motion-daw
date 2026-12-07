@@ -254,6 +254,32 @@ function replaceAudioTrackFile(doc, trackId, fileName) {
   return track;
 }
 
+// Deletes an audio track from the project doc AND its associated audio
+// file on disk (if any) — mirrors deleteMotionTrack below, extended with
+// the file-cleanup step motion tracks don't need (they have no backing
+// file). Safe to call even if the track has no file yet (added via the
+// "+ Audio track" button but never had audio uploaded) or if the file
+// somehow already doesn't exist — unlinkSync wrapped so a missing file
+// doesn't block removing the track entry itself. Does NOT touch other
+// tracks' files: each audio file on disk is named
+// "<trackId>-<originalFilename>" (see the upload routes in index.js),
+// so there's no risk of deleting a file another track still references.
+function deleteAudioTrack(doc, trackId) {
+  const track = doc.audioTracks.find((t) => t.id === trackId);
+  if (track && track.fileName) {
+    const filePath = path.join(projectAudioDir(doc.id), track.fileName);
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch (e) {
+      // Non-fatal — the track entry is still removed below even if the
+      // on-disk file couldn't be removed (e.g. permissions, already
+      // gone); matches deleteProject's own "best-effort file cleanup,
+      // never block on it" posture elsewhere in this file.
+    }
+  }
+  doc.audioTracks = doc.audioTracks.filter((t) => t.id !== trackId);
+}
+
 // ---- Motion tracks ----
 
 function addMotionTrack(doc, { name, color, min, max }) {
@@ -311,6 +337,7 @@ module.exports = {
   revertToSnapshot,
   addAudioTrack,
   replaceAudioTrackFile,
+  deleteAudioTrack,
   addMotionTrack,
   findMotionTrack,
   findAudioTrack,

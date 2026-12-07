@@ -38,6 +38,9 @@ const Api = {
   patchAudioTrack(projectId, trackId, patch) {
     return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
   },
+  deleteAudioTrack(projectId, trackId) {
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}`, { method: 'DELETE' });
+  },
   addAudioMarker(projectId, trackId, time, label) {
     return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
   },
