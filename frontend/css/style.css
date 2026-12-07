@@ -433,3 +433,46 @@ a { color: var(--accent); }
   .track-head .row { gap: 8px; }
   .rec-activity-dot { width: 12px; height: 12px; }
 }
+
+/* ---------------------------------------------------------------------
+   iPad landscape fix: "the layout is optimized for portrait but doesn't
+   look great in landscape". Confirmed directly (headless-Chrome at
+   1194x834, iPad Pro 11" landscape, with a real 8-fader project loaded)
+   rather than guessed — two concrete problems, both addressed below:
+
+   1. The mixer panel's strips stayed left-aligned via the default flex
+      justify-content, leaving a large dead strip of empty background on
+      the RIGHT in landscape (where there's plenty of spare width,
+      unlike portrait where it's scarce) — visually lopsided and makes
+      the panel look broken/unfinished rather than deliberately laid
+      out. Centering the strips when they don't fill the available width
+      fixes this; when there ARE enough tracks to overflow, the panel's
+      existing overflow-x:auto still scrolls normally.
+   2. The mixer's fixed min-height (160px, portrait-tuned) eats a much
+      bigger fraction of the shorter landscape viewport (834px vs
+      portrait's 1194px for the same iPad), squeezing the timeline more
+      than necessary — trimmed slightly for landscape specifically,
+      giving the timeline back some of that space without shrinking the
+      mixer so much it becomes hard to use.
+
+   Scoped to `pointer:coarse` (so desktop mouse users, whose window can
+   also technically be "landscape" shaped, keep the existing untouched
+   layout — this is specifically an iPad/touch fix) AND
+   `orientation:landscape`, so portrait iPad use (already correct, see
+   the mixer-pinning/overflow fixes earlier in this file) is unaffected.
+   --------------------------------------------------------------------- */
+@media (pointer: coarse) and (orientation: landscape) {
+  /* justify-content:center fixes the left-pinned-with-dead-space-on-the-
+     right problem (see comment above). min-height alone is NOT enough
+     to actually reduce the panel's real height — it's just a floor, and
+     the panel's real height is driven by its CONTENT (the fader strips'
+     intrinsic height: fader-track + label + value-label + padding,
+     ~160px total) — so the fader-track height itself needs trimming
+     too, or min-height's reduction has no visible effect. 80px (vs the
+     coarse-pointer baseline's 100px — see .mixer-strip .fader-track in
+     the base ruleset above) reclaims real vertical space for the
+     timeline in landscape's shorter viewport without making the fader
+     uncomfortably small to grab on a touch device. */
+  .mixer-panel { justify-content: center; min-height: 130px; }
+  .mixer-strip .fader-track { height: 80px; }
+}

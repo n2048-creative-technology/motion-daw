@@ -2533,3 +2533,53 @@ direct API call), confirmed the row disappeared from the page AND the
 server-side doc no longer listed the track. Both throwaway test
 projects were deleted afterward; `test01`'s own data was never touched
 by this verification pass.
+
+## iPad landscape layout fixed (diagnosed with a real screenshot first)
+
+"On iPad, the layout is optimized for portrait but doesn't look great
+in landscape." Rather than guess, captured a real screenshot via
+headless Chrome at iPad Pro 11" landscape dimensions (1194×834) with a
+real 8-track/8-fader project loaded, and visually inspected it before
+touching anything — see the before/after screenshots this round
+(`/tmp/ipad_landscape.png` → `/tmp/ipad_landscape_fixed.png`, not
+committed, just the verification artifacts).
+
+Two concrete problems found this way, both portrait-tuned values that
+didn't adapt for landscape's different aspect ratio:
+1. **Mixer strips left-pinned with dead space on the right.** The
+   mixer panel is a plain flex row with no `justify-content` override,
+   which is invisible in portrait (strips already roughly fill the
+   narrower width) but very visible in landscape, where there's much
+   more spare width and the strips just sit bunched on the left,
+   making the panel look unfinished/broken rather than deliberately
+   laid out.
+2. **Mixer panel's fixed height ate a disproportionate share of the
+   shorter landscape viewport.** Same ~160-170px mixer height in both
+   orientations, but landscape only has 834px of total height (vs
+   portrait's 1194px for the same device), so the timeline above it
+   got squeezed harder than necessary — fewer tracks visible before
+   needing to scroll.
+
+Fixed with a `@media (pointer: coarse) and (orientation: landscape)`
+block (scoped to touch devices specifically — a desktop browser window
+that happens to be landscape-shaped keeps the existing layout
+untouched; portrait iPad use is also untouched, matched by the
+`orientation: landscape` half of the condition): `.mixer-panel {
+justify-content: center }` centers the strips instead of pinning them
+left, and `.mixer-strip .fader-track { height: 80px }` (down from the
+coarse-pointer baseline's 100px) trims the fader height specifically
+in landscape, reclaiming real vertical space for the timeline without
+shrinking the touch target uncomfortably.
+
+**Verified**: confirmed via `getComputedStyle()` against the live test
+server (with touch emulation actually enabled via CDP's
+`Emulation.setTouchEmulationEnabled` — headless Chrome's default
+pointer doesn't register as `coarse` without this, worth noting for
+future landscape/touch testing) that both rules now apply
+(`justify-content: center`, `fader-track height: 80px`) specifically
+under `pointer:coarse` + `orientation:landscape`, and NOT otherwise.
+Took a fresh screenshot after the fix and visually confirmed the mixer
+strips are now centered with balanced spacing on both sides, reading
+as an intentional layout rather than a broken one.
+
+by this verification pass.
