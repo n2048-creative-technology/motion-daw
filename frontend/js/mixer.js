@@ -187,9 +187,20 @@ const Mixer = (() => {
     const strip = panel().querySelector(`.mixer-strip[data-track-id="${trackId}"]`);
     if (!strip) return;
     const label = strip.querySelector('.label');
-    if (!label) return;
-    label.textContent = name;
-    if (color) label.style.color = color;
+    if (label) {
+      label.textContent = name;
+      if (color) label.style.color = color;
+    }
+    // Keep the fader fill's color in sync too — previously only the
+    // label text color was updated here, leaving the fader itself
+    // showing the track's OLD color until a full Mixer.render(project)
+    // happened to run for some other reason (e.g. toggling a track's
+    // Fader checkbox back when that existed). Bug: a plain color change
+    // visibly updated the title but not the fader.
+    if (color) {
+      const fill = strip.querySelector('.fader-fill');
+      if (fill) fill.style.background = color;
+    }
   }
 
   function setVisible(visible) {
