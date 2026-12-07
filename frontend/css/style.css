@@ -32,8 +32,13 @@ html, body { height: 100dvh; }
    the viewport (e.g. right after an orientation change, before layout
    settles) scrolls the WHOLE page instead of just #timelineScroll — which
    is exactly what could carry the mixer panel below the visible screen
-   instead of keeping it pinned at the bottom via the flex layout below. */
-body { overflow: hidden; }
+   instead of keeping it pinned at the bottom via the flex layout below.
+   overflow-x:hidden specifically (in addition to the general overflow:
+   hidden) is belt-and-suspenders against any future toolbar/row
+   regressing back to a non-wrapping flex row and silently reintroducing
+   horizontal page-level scroll the way #transportBar/#timelineToolbar did
+   before flex-wrap:wrap was added to both. */
+body { overflow: hidden; overflow-x: hidden; }
 body { display: flex; flex-direction: column; }
 /* iOS Safari fix: `manipulation` disables the native double-tap-to-zoom
    gesture everywhere in the app (it still allows ordinary pan/pinch),
@@ -95,46 +100,53 @@ select, input {
 .status-pill.online { color: var(--ok); border-color: var(--ok); }
 .status-text { color: var(--text-dim); font-size: 12px; }
 
-/* Collapsible topbar sections (Project / MIDI setup / Service run) — see
-   index.html. Native <details>/<summary>, styled to match the rest of the
-   dark theme and sit inline in the topbar's flex row rather than looking
-   like a block-level native disclosure widget. */
-.topbar-details { border: 1px solid var(--border); border-radius: 4px; background: var(--bg3); }
-.topbar-details > summary {
-  list-style: none; /* hide the default triangle marker, replaced by ::before below so its rotation/spacing is fully controllable */
-  cursor: pointer;
-  padding: 5px 10px;
-  display: flex;
+/* Floating modals (Project / MIDI setup / Service run) — replace the
+   earlier inline-expanding <details> approach, which pushed the whole
+   page down and still occupied topbar width even collapsed. A modal has
+   ZERO layout impact: it's position:fixed, centered, on top of
+   everything, and the timeline/mixer never move or resize while one is
+   open. See index.html and app.js's openModal()/closeModal(). */
+.modal-trigger {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
   white-space: nowrap;
-  user-select: none;
+  font-size: 12px;
 }
-.topbar-details > summary::-webkit-details-marker { display: none; } /* Safari-specific equivalent of list-style:none above */
-.topbar-details > summary::before {
-  content: '▸';
-  display: inline-block;
-  font-size: 10px;
-  color: var(--text-dim);
-  transition: transform 0.15s;
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.5);
+  z-index: 70;
 }
-.topbar-details[open] > summary::before { transform: rotate(90deg); }
-/* The glanceable status pill/label inside a <summary> must NOT look
-   bold/heavy like the section title text next to it, and must stay fully
-   visible (not clipped) whether the section is open or collapsed — this is
-   the whole point of putting it in the summary rather than inside the
-   collapsible body. */
-.details-summary-status { font-weight: 400; }
-.topbar-details > div { padding: 8px 10px 10px; border-top: 1px solid var(--border); }
-.topbar-details .project-controls, .topbar-details .hw-controls, .topbar-details .playback-service-panel {
-  display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0; padding: 0; border: none;
+.modal-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 71;
+  background: var(--bg2);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 14px;
+  box-shadow: 0 8px 30px rgba(0,0,0,0.6);
+  max-width: min(92vw, 520px);
+  max-height: 85vh;
+  overflow-y: auto; /* a modal's OWN content can scroll internally if it's ever taller than the viewport — the page behind it never does */
 }
+.modal-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+.modal-dialog .project-controls, .modal-dialog .hw-controls, .modal-dialog .playback-service-panel {
+  display: flex; flex-direction: column; align-items: stretch; gap: 8px; margin: 0; padding: 0; border: none;
+}
+/* Inside a modal, controls stack vertically full-width (a dialog isn't
+   constrained by the topbar's horizontal flex row the way the old inline
+   sections were) — much more comfortable to tap on a narrow screen than
+   a cramped horizontal row of dropdowns/buttons. */
+.modal-dialog .project-controls > *, .modal-dialog .hw-controls > *, .modal-dialog .playback-service-panel > * { width: 100%; }
 
 #mainArea { flex: 1; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 #timelineSection { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
-#timelineToolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--bg2); border-bottom: 1px solid var(--border); }
+#timelineToolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--bg2); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .spacer { flex: 1; }
 
 /* flex:1 + overflow:auto needs min-height:0 on every ancestor in the flex
@@ -236,6 +248,7 @@ select, input {
   padding: 8px 12px;
   background: var(--bg2);
   border-bottom: 1px solid var(--border);
+  flex-wrap: wrap; /* on a narrow screen (iPad portrait), wrap trailing controls onto a second line instead of forcing the whole PAGE into horizontal scroll — this was the actual root cause of "elements fall outside the screen" (confirmed via direct measurement: #btnShortcuts/#mixerToggle/#btnTouchMultiSelect were being pushed ~50-100px past the viewport's right edge, dragging body.scrollWidth beyond window.innerWidth) */
 }
 #transportBar button { font-size: 16px; padding: 4px 10px; }
 #timeDisplay { font-family: monospace; font-size: 15px; margin-left: 8px; }

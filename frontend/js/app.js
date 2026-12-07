@@ -672,6 +672,10 @@
         // has one consistent "back out of whatever I'm doing" meaning
         // (matches the existing peClose button's behavior).
         { const pop = el('pointEditor'); if (pop && pop.style.display !== 'none') pop.style.display = 'none'; }
+        // Same "back out" meaning extends to the floating modals — if
+        // one of Project/MIDI setup/Service run is open, Escape closes
+        // it too (alongside whatever else it was already doing above).
+        closeAllModals();
         break;
       case '?':
         e.preventDefault();
@@ -686,6 +690,32 @@
     const pop = el('shortcutsPopover');
     const show = pop.style.display === 'none';
     pop.style.display = show ? 'block' : 'none';
+  }
+
+  // ---- Floating modals (Project / MIDI setup / Service run) ----
+  // Replaces the earlier inline-expanding <details> sections, which pushed
+  // the whole page/timeline down when opened and still occupied topbar
+  // width even collapsed. A modal has ZERO layout impact on the rest of
+  // the page: position:fixed + a shared backdrop, centered, on top of
+  // everything — opening/closing one never moves or resizes the timeline
+  // or mixer. Only one modal is ever open at a time (openModal() closes
+  // any other first); the backdrop itself is the "tap outside to close"
+  // target, and Escape closes whichever is open (folded into the
+  // existing handleKeydown Escape case below, alongside its existing
+  // clear-selection/close-point-editor behavior — Escape now has ONE
+  // consistent "back out of whatever's open" meaning across the app).
+  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal'];
+  function openModal(id) {
+    closeAllModals();
+    el('modalBackdrop').style.display = 'block';
+    el(id).style.display = 'block';
+  }
+  function closeAllModals() {
+    el('modalBackdrop').style.display = 'none';
+    for (const id of MODAL_IDS) el(id).style.display = 'none';
+  }
+  function anyModalOpen() {
+    return MODAL_IDS.some((id) => el(id).style.display !== 'none');
   }
 
   // ---- Point multi-selection toolbar (Select All / Clear selection /
@@ -969,6 +999,12 @@
     el('btnClearSelection').addEventListener('click', () => Timeline.clearSelection());
     el('btnDeleteSelected').addEventListener('click', deleteSelectedPoints);
     el('btnZoomSelected').addEventListener('click', () => Timeline.zoomSelected());
+    // Floating modal triggers/close — see openModal()/closeAllModals() above.
+    el('btnOpenProjectModal').addEventListener('click', () => openModal('projectModal'));
+    el('btnOpenMidiModal').addEventListener('click', () => openModal('midiModal'));
+    el('btnOpenServiceModal').addEventListener('click', () => openModal('serviceModal'));
+    el('modalBackdrop').addEventListener('click', closeAllModals);
+    document.querySelectorAll('[data-close-modal]').forEach((btn) => btn.addEventListener('click', closeAllModals));
     // Touch-only "multi-select" toggle: iPads have no Shift/Ctrl key to
     // hold while tapping a second point to ADD it to the current
     // selection, so this on-screen button is the touch equivalent —

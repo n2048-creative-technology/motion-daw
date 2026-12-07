@@ -2235,78 +2235,103 @@ exactly as intended. Full backend regression suite
 (`arm_mute_architecture`, `progressive_erasure`, `virtual_fader`) also
 re-run clean — none of this touched server code.
 
-## Mixer pinned to bottom on any orientation, collapsible topbar sections
+## Mixer pinned to bottom on any orientation, floating modals for Project/MIDI/Service
 
-Two layout changes, requested together since both are about keeping the
-TIMELINE and MIXER usably visible on a small/rotatable screen (iPad) —
-see `frontend/css/style.css` and `frontend/index.html`.
+Two rounds on this: an initial pass, and a follow-up fix after Mauricio
+reported the initial pass was actually broken on a real portrait iPad
+screen ("some elements fall outside the screen... the project, midi
+settings and service run sections are still shown instead of being on a
+modal"). Documenting both honestly — what was wrong, and the real fix —
+rather than only the final state.
 
-### Mixer panel always pinned to the bottom, portrait or landscape
+### Round 1 (superseded in part — see Round 2 below)
 
-Previously, nothing actually GUARANTEED the mixer panel stayed at the
-bottom of the VISIBLE screen across an orientation change — the page
-used a plain `height: 100%`, which on mobile Safari/Chrome is measured
-against the viewport's LARGEST possible size (address bar hidden), not
-whatever's actually visible at a given moment. Around a rotation (or
-whenever the browser chrome shows/hides), the page could momentarily be
-taller than the real viewport, and without the page's own scrolling
-being blocked, that extra height scrolled the WHOLE page — carrying the
-mixer panel below the fold instead of keeping it fixed in place.
+Added `html, body { height: 100dvh }` + `body { overflow: hidden }` +
+`.mixer-panel { flex: none }` to pin the mixer to the bottom regardless
+of orientation (this part turned out to be CORRECT and is unchanged —
+see verification below), and converted the Project/MIDI/Service-run
+topbar groups into native `<details>`/`<summary>` elements that
+expanded INLINE, pushing the timeline down when opened.
 
-Fix (two small, additive CSS changes, no JS):
-- `html, body { height: 100dvh }` — uses the *dynamic* viewport height
-  unit instead, which tracks the CURRENTLY visible viewport rather than
-  the largest possible one. Falls back silently to the existing
-  `height: 100%` on any browser without `dvh` support.
-- `body { overflow: hidden }` — the page itself never scrolls; only
-  `#timelineScroll` (already `overflow:auto`) and the mixer panel's own
-  horizontal overflow do. `#mainArea`'s existing `flex:1` absorbs
-  whatever vertical space is actually available, and `.mixer-panel`
-  got an explicit `flex: none` so it never grows/shrinks — it's simply
-  the fixed-size last row in the page's flex column, which is what
-  actually pins it to the bottom regardless of how much space the
-  timeline above it has to work with.
+### Round 2 — what was actually wrong, and the real fix
 
-**Verified** via a disposable headless-Chrome CDP session (device-metrics
-override, not a real iPad, but exercises the exact same CSS) at two iPad
-Air/Pro-sized viewports: portrait (834×1194) → mixer panel's bottom edge
-landed at `y=1194`, flush with the viewport bottom; landscape
-(1194×834, i.e. the same device rotated) → bottom edge landed at
-`y=834`, again exactly flush. Both report `mixerVisible: true` (fully
-on-screen, not clipped top or bottom).
+Mauricio's real-device report ("elements fall outside the screen")
+turned out to have a root cause UNRELATED to the `<details>` sections:
+`#transportBar` and `#timelineToolbar` were (and had always been) plain
+`display:flex` rows with no wrapping — on a screen narrower than their
+combined button widths (confirmed via direct measurement on an
+834px-wide simulated iPad-portrait viewport: `window.innerWidth` was
+834 but `document.body.scrollWidth` was 883, a 49px overflow), their
+trailing buttons (`#btnShortcuts`, `#mixerToggle`,
+`#btnTouchMultiSelect`, `#btnDeleteSelected`) got pushed up to ~100px
+past the right edge of the screen. Because nothing blocked the PAGE
+itself from scrolling horizontally to reach them, the whole page
+(including the mixer panel, dragging it visually out of its "pinned"
+position) scrolled sideways — this is what actually looked broken, not
+the mixer-pinning CSS from round 1, which was correct all along.
 
-### Project / MIDI setup / Service run — collapsible, not always-expanded
+**Fix**: added `flex-wrap: wrap` to both `#transportBar` and
+`#timelineToolbar`, so trailing controls wrap onto a second line on a
+narrow screen instead of forcing horizontal page scroll. Also added
+`overflow-x: hidden` on `body` as defense-in-depth, so any FUTURE
+non-wrapping row can't silently reintroduce this same class of bug.
 
-The topbar's three control groups (project load/save/snapshot, serial +
-MIDI device setup, the headless playback-service "Run on device" panel)
-used to be permanently-expanded rows — on a small/portrait screen,
-together they could eat a large fraction of the vertical space before
-the timeline and mixer even start. Converted each into a native
-`<details>`/`<summary>` element (`#projectDetails`, `#midiSetupDetails`,
-`#serviceRunDetails`) — zero extra JS needed, keyboard (Enter/Space on
-the summary) and touch (tap) toggling both come for free from the
-native element, and they default to COLLAPSED on page load.
+The second part of the report — "sections are still shown instead of
+being on a modal" — was a legitimate design miss in round 1, not a bug:
+`<details>` expands IN PLACE, pushing the timeline/mixer down and still
+occupying topbar width even while collapsed (three visible boxes
+sitting side by side). What Mauricio actually wants, picturing the real
+touch interaction: tap a small icon button, a dialog appears FLOATING
+on top of everything with zero effect on the rest of the layout, tap
+outside it (or ✕, or Escape) and it's gone with no footprint at all.
 
-Critically, each summary keeps a **glanceable status indicator visible
-even while collapsed** — `currentProjectLabel` (which project's
-loaded), `serialStatus`/`midiStatus` (connection state), and
-`playbackServiceStatus` (whether the loop-service is running) all live
-IN the `<summary>` itself, not inside the collapsible body — so
-collapsing a section to save space never hides whether something
-important is connected/loaded/running; only the secondary buttons and
-dropdowns collapse.
+Replaced the `<details>` sections with three compact trigger buttons
+(`#btnOpenProjectModal`, `#btnOpenMidiModal`, `#btnOpenServiceModal`)
+that call `app.js`'s `openModal(id)` — a shared `#modalBackdrop`
+(`position:fixed`, dims the page) plus the relevant `.modal-dialog`
+(`position:fixed`, centered via `top/left:50%` + `transform`, its own
+`max-height:85vh; overflow-y:auto` so IT can scroll internally without
+ever scrolling the page behind it) both become visible. Closing is
+symmetric: the ✕ button, tapping the backdrop, or pressing Escape
+(folded into the EXISTING Escape handler in `handleKeydown`, which
+already closes the point-editor popover and clears point selection —
+Escape now has one fully consistent "back out of whatever's open"
+meaning across the whole app) all call `closeAllModals()`. Deliberately
+NOT using `<dialog>`'s native `::backdrop`/built-in Escape handling,
+specifically so Escape-handling stays unified with the app's own
+existing Escape logic instead of fighting a second, separate
+Escape-to-close mechanism.
 
-All existing `id`s were preserved exactly (just moved to new parent
-elements), so no change was needed anywhere in `app.js` — every
-`el('someId')` lookup it already relies on still resolves correctly.
+Each trigger button keeps its glanceable status text right on the
+button itself (`currentProjectLabel`, `serialStatus`/`midiStatus`,
+`playbackServiceStatus`) — exactly the same "visible without opening
+anything" property the round-1 `<summary>` approach had, just without
+the layout cost of an inline-expanding section. Inside a modal, controls
+stack vertically full-width rather than cramming into a horizontal row
+— more comfortable to tap on a narrow screen than the old inline layout
+ever was, modal or not.
 
-**Verified**: a scripted check of all 21 element ids `app.js` depends on
-from this part of the page confirmed zero are missing after the
-restructure. Toggling `#projectDetails.open = true` correctly revealed
-its `.project-controls` (previously `display:none` via the browser's
-native `<details>` collapse, confirmed via `getComputedStyle`).
-Confirmed `midiStatus`/`serialStatus` text and layout size (non-zero
-width/height — i.e. actually rendered, not just present in the DOM but
-invisible) are both correct while `#midiSetupDetails` remains collapsed.
+All existing element `id`s were preserved exactly (moved to new parent
+containers only), so `app.js` needed zero changes to its existing
+`el('someId')` lookups for anything Project/MIDI/Service-related.
 
+**Verified**, via a disposable headless-Chrome CDP session at the same
+iPad-sized portrait (834×1194) and landscape (1194×834) viewports:
+- Zero overflow now: `viewportWidth === window.innerWidth ===
+  body.scrollWidth` exactly (834/834/834 portrait, 1194/1194/1194
+  landscape) — no elements found past the viewport edge in either
+  orientation (previously 5 distinct offending elements, up to 103px
+  past the edge).
+- Mixer panel's bottom edge still lands exactly flush with the
+  viewport bottom in both orientations (`y=1194` portrait, `y=834`
+  landscape) — confirms round 1's pinning fix was correct and remains
+  intact; it was never actually the broken part.
+- Opening the Project modal leaves `#timelineScroll` and `#mixerPanel`'s
+  position/size BYTE-IDENTICAL before and after (scripted comparison,
+  not a visual judgment) — proves the modal genuinely has zero layout
+  impact, unlike the old inline `<details>` approach.
+- Backdrop-click and Escape both correctly close an open modal.
+- All 25 element ids this part of the page is responsible for
+  (including the 4 new modal-related ones) confirmed present in the
+  served HTML — zero regression from the restructure.
 

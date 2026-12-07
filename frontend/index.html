@@ -19,53 +19,68 @@
   <header id="topbar">
     <div class="brand">Servo Web DAW</div>
 
-    <!-- Project / MIDI setup / Service-run sections are collapsible
-         <details> elements, not always-expanded rows — on a small/portrait
-         screen these three groups together could eat a large fraction of
-         the vertical space before the timeline+mixer even start. Native
-         <details>/<summary> gives free keyboard (Enter/Space on the
-         summary) and touch (tap) toggling with zero extra JS, and each
-         summary keeps a glanceable status pill/label visible even while
-         COLLAPSED (see .details-summary-status below) so collapsing a
-         section doesn't hide whether e.g. serial/MIDI is connected or a
-         project is loaded — only the secondary controls inside collapse. -->
-    <details id="projectDetails" class="topbar-details">
-      <summary>Project <span id="currentProjectLabel" class="status-text details-summary-status" style="font-weight:600;color:var(--accent)"></span></summary>
-      <div class="project-controls">
-        <select id="projectSelect"><option value="">— select project —</option></select>
-        <button id="btnNewProject">New</button>
-        <input id="projectNameInput" placeholder="project name" style="display:none" />
-        <button id="btnSaveProject" title="Create a named snapshot of the current (already-autosaved) state">Save (snapshot)</button>
-        <button id="btnRevertProject" title="Revert live project to the last saved snapshot" disabled>Revert to snapshot</button>
-        <button id="btnDeleteProject" title="Permanently delete the currently loaded project" disabled>Delete project</button>
-        <span id="projectStatus" class="status-text"></span>
-      </div>
-    </details>
-
-    <details id="midiSetupDetails" class="topbar-details">
-      <summary>MIDI / Hardware setup
-        <span id="serialStatus" class="status-pill offline details-summary-status">serial: offline</span>
-        <span id="midiStatus" class="status-pill offline details-summary-status">MIDI: not requested</span>
-      </summary>
-      <div class="hw-controls">
-        <select id="serialPortSelect"></select>
-        <button id="btnSerialRefresh">⟳</button>
-        <button id="btnSerialConnect">Connect</button>
-
-        <button id="btnMidiRequest">Enable Web MIDI</button>
-        <button id="btnMidiRescan">⟳ devices</button>
-      </div>
-    </details>
-
-    <details id="serviceRunDetails" class="topbar-details">
-      <summary>Service run <span id="playbackServiceStatus" class="status-text details-summary-status"></span></summary>
-      <div class="playback-service-panel" title="Headless loop-playback: drives serial hardware from a chosen project's motion automation, looping indefinitely, independent of this editing session">
-        <select id="playbackServiceProjectSelect"><option value="">— project —</option></select>
-        <button id="btnPlaybackServiceStart">▶ Run on device (loop)</button>
-        <button id="btnPlaybackServiceStop" disabled>Stop</button>
-      </div>
-    </details>
+    <!-- Project / MIDI setup / Service-run are FLOATING MODALS, not inline
+         expanding sections — a compact trigger button here opens an
+         overlay (position:fixed, backdrop, centered) that sits ON TOP of
+         the page with zero layout impact; the timeline/mixer never move
+         or shrink when one is open, and closing it (✕, backdrop tap, or
+         Escape) restores exactly what was visible before. Each trigger
+         button keeps the glanceable status text next to it so connection/
+         load state is visible WITHOUT opening the modal at all — only the
+         secondary controls (dropdowns, Connect/Enable buttons, etc.) live
+         inside the modal body. See #modalBackdrop / .modal-dialog below
+         and app.js's openModal()/closeModal(). -->
+    <button id="btnOpenProjectModal" class="modal-trigger">📁 Project <span id="currentProjectLabel" class="status-text details-summary-status" style="font-weight:600;color:var(--accent)"></span></button>
+    <button id="btnOpenMidiModal" class="modal-trigger">🎛 MIDI/HW
+      <span id="serialStatus" class="status-pill offline details-summary-status">serial: offline</span>
+      <span id="midiStatus" class="status-pill offline details-summary-status">MIDI: not requested</span>
+    </button>
+    <button id="btnOpenServiceModal" class="modal-trigger">⚙ Service <span id="playbackServiceStatus" class="status-text details-summary-status"></span></button>
   </header>
+
+  <!-- Shared backdrop + three modal bodies. Only one is ever visible at a
+       time (opening one auto-closes any other that happened to be open).
+       position:fixed + a backdrop click target behind the dialog — not
+       <dialog>'s native ::backdrop, so the exact same approach works
+       identically on browsers/older WebKit without full <dialog> support,
+       and so Escape-handling can be unified with the app's EXISTING
+       Escape handler (handleKeydown in app.js) instead of fighting
+       <dialog>'s own built-in Escape-to-close behavior. -->
+  <div id="modalBackdrop" class="modal-backdrop" style="display:none"></div>
+
+  <div id="projectModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Project</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="project-controls">
+      <select id="projectSelect"><option value="">— select project —</option></select>
+      <button id="btnNewProject">New</button>
+      <input id="projectNameInput" placeholder="project name" style="display:none" />
+      <button id="btnSaveProject" title="Create a named snapshot of the current (already-autosaved) state">Save (snapshot)</button>
+      <button id="btnRevertProject" title="Revert live project to the last saved snapshot" disabled>Revert to snapshot</button>
+      <button id="btnDeleteProject" title="Permanently delete the currently loaded project" disabled>Delete project</button>
+      <span id="projectStatus" class="status-text"></span>
+    </div>
+  </div>
+
+  <div id="midiModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>MIDI / Hardware setup</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="hw-controls">
+      <select id="serialPortSelect"></select>
+      <button id="btnSerialRefresh">⟳</button>
+      <button id="btnSerialConnect">Connect</button>
+
+      <button id="btnMidiRequest">Enable Web MIDI</button>
+      <button id="btnMidiRescan">⟳ devices</button>
+    </div>
+  </div>
+
+  <div id="serviceModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Service run</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="playback-service-panel" title="Headless loop-playback: drives serial hardware from a chosen project's motion automation, looping indefinitely, independent of this editing session">
+      <select id="playbackServiceProjectSelect"><option value="">— project —</option></select>
+      <button id="btnPlaybackServiceStart">▶ Run on device (loop)</button>
+      <button id="btnPlaybackServiceStop" disabled>Stop</button>
+    </div>
+  </div>
 
   <div id="transportBar">
     <button id="btnGotoStart" title="Go to start">⏮</button>
