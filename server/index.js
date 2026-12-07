@@ -994,23 +994,38 @@ function finalizeRecorders() {
         v: s.v,
         interp: 'linear',
       }));
+      // ---- TAPE-STYLE PROGRESSIVE ERASURE (finalize side) ----
+      // Supersedes the previous pass's "replace the ENTIRE nominal
+      // window regardless of where capture actually stopped" approach.
+      // A real tape recorder's erase head only ever erases/replaces
+      // whatever it actually passed over, so the splice boundary here
+      // must be based on where THIS pass's capture genuinely reached —
+      // rec.samples' LAST entry's timestamp — not the nominal window end
+      // (punchOut for punch mode, or "the rest of the track" for a
+      // normal full pass). `actualEnd`:
+      //  - punch mode: the last captured sample's t, clamped up to
+      //    punchOut (capture already only writes inside [punchIn,
+      //    punchOut), so this is normally <= punchOut already; the
+      //    clamp just guards float-edge cases). If the pass ran all the
+      //    way to punchOut this equals punchOut and matches today's
+      //    full-window-replace result exactly — no regression for the
+      //    common case of a punch pass that completes normally.
+      //  - non-punch (open-ended full pass): there is no nominal window
+      //    end to compare against — the pass naturally ends wherever it
+      //    was stopped, so actualEnd is simply the last captured
+      //    sample's t. Everything from there onward (any OLD points
+      //    that extended further than this pass reached, e.g. a track
+      //    whose curve already had automation past the stop point) is
+      //    PRESERVED rather than nuked, which is the actual behavior
+      //    change from last pass's unconditional full-curve replace.
+      // rec.windowStart (set in the 'play' handler for every recorder,
+      // punch or not) is the left boundary either way — everything
+      // before it is untouched "before this pass started" data.
+      const lastSampleT = rec.samples[rec.samples.length - 1].t;
+      const actualEnd = punchActive ? Math.min(Math.max(lastSampleT, rec.windowStart), transport.punchOut) : lastSampleT;
       try {
         const track = store.findMotionTrack(doc, rec.trackId);
-        if (punchActive) {
-          // Punch mode: MERGE — preserve existing points outside
-          // [punchIn, punchOut) untouched, replace only the windowed
-          // region with this pass's newly captured (raw, unsimplified)
-          // points. This is the critical difference from ordinary
-          // full-pass recording below. splicePoints' boundary logic is
-          // unchanged — it just now receives the raw per-sample points
-          // instead of a resampled/collapsed set.
-          track.curve.points = splicePoints(track.curve.points, points, transport.punchIn, transport.punchOut);
-        } else {
-          // No punch segment was set for this pass: preserve the
-          // original full-replace behavior exactly as before. Punch is
-          // an additive mode, not a replacement for normal recording.
-          track.curve.points = points;
-        }
+        track.curve.points = splicePoints(track.curve.points, points, rec.windowStart, actualEnd);
       } catch (e) { /* track removed mid-recording */ }
     }
     store.saveProject(doc);

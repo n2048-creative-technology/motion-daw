@@ -133,24 +133,34 @@ function computeMoveCommands(motionTracks, t, valueOverrides) {
 
 /**
  * Merge newly-resampled punch-recorded points into an existing points
- * array, preserving everything OUTSIDE [punchIn, punchOut) byte-for-byte
+ * array, preserving everything OUTSIDE [punchIn, actualEnd) byte-for-byte
  * and replacing only the points INSIDE that window with `newPoints`.
  *
- * Boundary handling: to keep interpolation continuity at the punch edges
- * (so the curve doesn't visually/functionally jump at the splice seams),
- * we clip `existingPoints` to those strictly outside the window, then
- * clamp `newPoints` to sit within [punchIn, punchOut] inclusive of the
- * boundary samples that were actually captured (capture itself already
- * only writes samples inside [punchIn, punchOut) per the transport, so
- * newPoints should already respect that; this function doesn't need to
- * inject synthetic boundary points — evaluateCurve's "clamp to nearest
- * point" behavior for t outside a curve's point range handles any small
- * gap at the very edges acceptably for this v1 scope, same minimal-v1
- * posture as the rest of the curve model).
+ * TAPE-STYLE PROGRESSIVE ERASURE (finalize side): `actualEnd` is the
+ * boundary up to which THIS pass's capture genuinely reached — NOT
+ * necessarily punchOut. A real tape recorder's erase head only ever
+ * erases/replaces whatever it actually passed over; if the pass was
+ * stopped early (partway through the punch window), everything from
+ * that stop-point onward must be PRESERVED untouched, exactly as it
+ * stood before the pass, because the head never reached it. Callers
+ * compute `actualEnd` as the greater of punchIn and the pass's last
+ * actually-captured sample time, clamped to punchOut (see
+ * finalizeRecorders() in server/index.js for exactly how). When the
+ * pass ran all the way to punchOut (or beyond, which capture itself
+ * already clamps against), actualEnd === punchOut and this produces
+ * the same full-window-replace result as before — no regression for
+ * the common/expected case.
+ *
+ * Boundary handling: to keep interpolation continuity at the splice
+ * seams, we clip `existingPoints` to those strictly outside
+ * [punchIn, actualEnd), then merge in `newPoints` (capture itself
+ * already only writes samples inside [punchIn, punchOut) per the
+ * transport, so newPoints should already respect actualEnd on the
+ * high side too when actualEnd < punchOut — the early-stop case).
  */
-function splicePoints(existingPoints, newPoints, punchIn, punchOut) {
+function splicePoints(existingPoints, newPoints, punchIn, actualEnd) {
   const before = (existingPoints || []).filter((p) => p.t < punchIn);
-  const after = (existingPoints || []).filter((p) => p.t >= punchOut);
+  const after = (existingPoints || []).filter((p) => p.t >= actualEnd);
   const merged = [...before, ...newPoints, ...after];
   return sortPoints(merged);
 }

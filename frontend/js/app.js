@@ -7,26 +7,69 @@
   let learnArmedTrackId = null;
   let midiRequested = false;
   let rafId = null;
-  // trackId -> Set of live-preview point ids injected during the current
-  // recording pass (see Ws.on('recording_sample') below). Cleared once the
-  // server's finalized/resampled result is pulled in by reloadCurvesIfRecorded.
-  let livePreviewPointIds = {};
-  // BUGFIX (live-preview old-points-not-cleared-until-pass-finishes):
-  // trackId -> true once we've performed the one-time "clear this track's
-  // stale pre-pass points" step for the CURRENT recording pass. Without
-  // this, Ws.on('recording_sample') below used to just PUSH new live_
-  // points into track.curve.points on top of whatever was already there
-  // from before recording started, so the live view showed old+new
-  // points overlapping/interleaved until Stop/Pause called
-  // reloadCurvesIfRecorded() and wiped local state. Now, the FIRST
-  // recording_sample for a given track in a pass triggers a one-time
-  // local removal of the points that finalize will eventually replace
-  // anyway (the whole curve for a normal full-pass record, or only the
-  // [punchIn, punchOut) slice for a punch-mode record) — so what's
-  // rendered DURING the pass already matches what finalize will
-  // ultimately produce. Reset to {} every time a new pass arms (see
-  // Ws.on('armed')) and whenever we pull the real finalized result.
-  let clearedForPass = {};
+  // ---------------------------------------------------------------------
+  // TAPE-STYLE PROGRESSIVE ERASURE (live preview) — supersedes the
+  // previous pass's "clear the whole relevant window instantly at the
+  // first live sample" approach (the old livePreviewPointIds/
+  // clearedForPass pair). Per Mauricio's clarification, a real tape
+  // recorder's erase head only erases/replaces whatever is CURRENTLY
+  // under it as it physically moves forward — old material ahead of the
+  // head stays fully intact and visible until the head actually reaches
+  // it. See README "Tape-style progressive erasure" for the full writeup.
+  //
+  // recordingPass: trackId -> { snapshot, windowStart, windowEnd }, set
+  // once per track at the moment ITS pass actually starts (play(), using
+  // the already-known punch/no-punch window — mirrors exactly what the
+  // server computes into rec.windowStart/windowEnd in the 'play' case).
+  //   - snapshot: a frozen deep-copy of this track's curve.points as they
+  //     stood the INSTANT the pass began — this is the "old tape" that
+  //     stays untouched ahead of the erase head.
+  //   - windowStart: where this pass's erase head starts (punchIn, or the
+  //     transport position recording began from for a non-punch pass).
+  //   - windowEnd: where the erase head's window logically ends (punchOut
+  //     for punch mode, Infinity for an open-ended full pass — the head
+  //     just keeps advancing with the playhead until Stop/Pause).
+  // capturedSamples: trackId -> [{t,v}, ...] — the new samples actually
+  // captured so far this pass (populated by Ws.on('recording_sample')),
+  // kept SEPARATE from track.curve.points so applyProgressiveErasure()
+  // below can always recompute the merged display from (snapshot,
+  // capturedSamples, current playhead) rather than mutating in place.
+  // Both reset to {} on: a new 'armed' pass, loadProject, and whenever we
+  // pull the server's real finalized result (reloadCurvesIfRecorded*).
+  let recordingPass = {};
+  let capturedSamples = {};
+  // Recompute + redraw the merged live-preview curve for every track
+  // currently mid-pass, given the CURRENT playhead position. This is the
+  // single function that implements the tape model: everything before
+  // windowStart is the untouched original; everything from windowStart up
+  // to the erase head's current position is the newly captured data;
+  // everything beyond the erase head (not yet reached) is STILL the
+  // original snapshot, unchanged — this is what makes the erasure track
+  // the playhead instead of jumping ahead of it. Driven every frame by
+  // startRaf()'s tick() (so the erase boundary advances continuously even
+  // between individual recording_sample messages), and also called
+  // directly from the recording_sample handler itself for immediate
+  // responsiveness on each new sample.
+  function applyProgressiveErasure(playheadPos) {
+    for (const trackId of Object.keys(recordingPass)) {
+      const pass = recordingPass[trackId];
+      const track = project && project.motionTracks.find((t) => t.id === trackId);
+      if (!track) continue;
+      const erasedUpTo = Math.min(Math.max(playheadPos, pass.windowStart), pass.windowEnd);
+      const before = pass.snapshot.filter((p) => p.t < pass.windowStart); // untouched: before this pass's window
+      const ahead = pass.snapshot.filter((p) => p.t > erasedUpTo); // untouched: not yet reached by the erase head
+      const captured = (capturedSamples[trackId] || []).filter((p) => p.t <= erasedUpTo);
+      const newPts = captured.map((s, i) => ({
+        id: `live_${i}_${Math.round(s.t * 1000)}`,
+        t: s.t,
+        v: s.v,
+        interp: track.curve.defaultInterp || 'linear',
+      }));
+      track.curve.points = [...before, ...newPts, ...ahead].sort((a, b) => a.t - b.t);
+      const canvas = Timeline.getMotionCanvas(trackId);
+      if (canvas) Timeline.drawMotionCurve(canvas, track);
+    }
+  }
   // ---- Real-time per-track recording-activity feedback (lightweight) ----
   // trackId -> { count, lastValue, lastMs } for the CURRENT recording
   // pass. Driven by 'armed' (pass starts/tracks list changes) and
@@ -121,8 +164,8 @@
     el('projectStatus').textContent = `loaded: ${project.name}`;
     el('currentProjectLabel').textContent = `Project: ${project.name}`;
     updateAddMotionTrackButton();
-    livePreviewPointIds = {};
-    clearedForPass = {};
+    recordingPass = {};
+    capturedSamples = {};
     el('btnDeleteProject').disabled = false;
     await refreshSnapshotStatus();
   }
@@ -389,8 +432,8 @@
       const local = project.motionTracks.find((t) => t.id === freshTrack.id);
       if (local) local.curve = freshTrack.curve;
     }
-    livePreviewPointIds = {};
-    clearedForPass = {};
+    recordingPass = {};
+    capturedSamples = {};
     Timeline.render();
     disarmRecord();
   }
@@ -655,7 +698,8 @@
     // Points belonging to a track CURRENTLY mid-recording-pass are never
     // deleted — editing data out from under an in-progress live capture
     // would create split-brain state between the live-preview points
-    // (see the recording_sample handler's clearedForPass logic above)
+    // (see the recording_sample handler's tape-style progressive-erasure
+    // logic above, recordingPass/capturedSamples/applyProgressiveErasure)
     // and a mid-pass delete. Timeline.deleteSelected() skips those and
     // reports how many it had to leave alone so we can tell the user.
     const { deletedCount, blockedCount } = Timeline.deleteSelected(transportState.recordingTracks);
@@ -670,6 +714,15 @@
       if (transportState.state !== 'playing' && transportState.state !== 'recording') return;
       const pos = AudioEngine.currentPosition();
       setPosition(pos);
+      // Tape-style progressive erasure: advance the erase boundary for
+      // every track currently mid-pass to match the CURRENT playhead
+      // position on every single animation frame — this is what makes
+      // old data get replaced exactly as the head passes over it rather
+      // than all at once at pass-start or only on sample arrival (CC
+      // messages can arrive sparsely/in bursts; the playhead moves
+      // continuously, so this call must be driven off the playhead, not
+      // off 'recording_sample'). See applyProgressiveErasure() above.
+      if (transportState.state === 'recording') applyProgressiveErasure(pos);
       // live mixer values from curve playback (for tracks not currently being recorded)
       for (const track of project.motionTracks) {
         if (!track.showAsFader) continue;
@@ -964,37 +1017,34 @@
       if (!project) return;
       const track = project.motionTracks.find((t) => t.id === msg.trackId);
       if (!track) return;
-      // BUGFIX (live-preview old-points-not-cleared-until-pass-finishes):
-      // one-time, per-track-per-pass removal of the points THIS pass is
-      // about to replace, done on the first live sample so the rest of
-      // the pass's growing live_ points aren't rendered overlapping/
-      // interleaved with stale pre-pass data. Mirrors what finalize will
-      // actually do server-side at Stop/Pause:
-      //  - punch mode (transportState.punchIn/punchOut both set, the same
-      //    state the 'armed' handler already tracks): only drop points
-      //    whose t falls within [punchIn, punchOut) — everything outside
-      //    the punch window is preserved untouched, exactly as finalize
-      //    preserves it via the punch-splice merge (server/curve.js).
-      //  - normal full-pass mode: drop ALL of this track's existing
-      //    points — finalize fully replaces the curve in that case too.
-      // Tracks NOT in this pass (any other track) are never touched here.
-      if (!clearedForPass[track.id]) {
+      // Lazily seed this track's pass record on its FIRST live sample —
+      // takes a frozen snapshot of curve.points as they stood right now
+      // (the "old tape") plus this pass's window bounds. windowStart
+      // mirrors the server's rec.windowStart (punchIn for punch mode,
+      // else wherever this pass's recording actually began — msg.t on
+      // the very first sample is close enough for display purposes,
+      // but we use the transport's own notion of the window via
+      // transportState so a flat gap-fill sample at windowStart, which
+      // arrives as msg.t === windowStart itself per the server's
+      // gap-fill logic, lines up exactly). windowEnd is punchOut for
+      // punch mode, or +Infinity for an open-ended full pass (erase
+      // head just keeps advancing with the playhead until Stop/Pause).
+      if (!recordingPass[track.id]) {
         const punchActive = transportState.punchIn !== null && transportState.punchIn !== undefined &&
           transportState.punchOut !== null && transportState.punchOut !== undefined;
-        if (punchActive) {
-          const { punchIn, punchOut } = transportState;
-          track.curve.points = (track.curve.points || []).filter((p) => p.t < punchIn || p.t >= punchOut);
-        } else {
-          track.curve.points = [];
-        }
-        clearedForPass[track.id] = true;
+        recordingPass[track.id] = {
+          snapshot: (track.curve.points || []).map((p) => ({ ...p })),
+          windowStart: punchActive ? transportState.punchIn : msg.t,
+          windowEnd: punchActive ? transportState.punchOut : Infinity,
+        };
+        capturedSamples[track.id] = [];
       }
-      const pointId = 'live_' + Math.random().toString(36).slice(2);
-      track.curve.points.push({ id: pointId, t: msg.t, v: msg.v, interp: track.curve.defaultInterp || 'linear' });
-      track.curve.points.sort((a, b) => a.t - b.t);
-      (livePreviewPointIds[track.id] = livePreviewPointIds[track.id] || []).push(pointId);
-      const canvas = Timeline.getMotionCanvas(track.id);
-      if (canvas) Timeline.drawMotionCurve(canvas, track);
+      capturedSamples[track.id].push({ t: msg.t, v: msg.v });
+      // Immediate redraw for responsiveness on this exact sample, using
+      // the LATEST known playhead position (startRaf()'s tick() also
+      // calls this every animation frame so the erase boundary keeps
+      // advancing smoothly between samples, not just on sample arrival).
+      applyProgressiveErasure(transportState.position);
       // Real-time recording-activity feedback (see recActivity/renderRecActivity
       // above): every ACCEPTED sample updates this track's dot/readout
       // immediately, independent of whether the curve redraw above is
@@ -1021,10 +1071,12 @@
       // New arming pass (or disarm): reset per-track activity counters so
       // a previous pass's sample count doesn't linger and mislead about
       // whether THIS pass is actually capturing anything. Also reset the
-      // live-preview-clear bookkeeping (see clearedForPass above) so the
-      // NEXT pass's first sample per track does its one-time clear again.
+      // tape-style progressive-erasure bookkeeping (see recordingPass/
+      // capturedSamples above) so the NEXT pass re-seeds a fresh
+      // snapshot per track on its own first sample.
       recActivity = {};
-      clearedForPass = {};
+      recordingPass = {};
+      capturedSamples = {};
       renderAllRecActivity();
     });
     // Periodic repaint so the 'live' dot state decays back to 'armed-idle'
@@ -1057,8 +1109,8 @@
       const local = project.motionTracks.find((t) => t.id === freshTrack.id);
       if (local) local.curve = freshTrack.curve;
     }
-    livePreviewPointIds = {};
-    clearedForPass = {};
+    recordingPass = {};
+    capturedSamples = {};
     Timeline.render();
     disarmRecord();
   }
@@ -1083,6 +1135,15 @@
     await refreshPlaybackServiceStatus();
     setInterval(refreshSerialStatusUi, 3000);
   }
+
+  // DEBUG-ONLY read-only accessor (zero behavior change): lets an
+  // external CDP-driven test/inspection harness read the live
+  // project/transportState this module holds in its closure, without
+  // needing a source hook per test. Mirrors the existing
+  // window.__replaceAudioTrackId precedent of a narrow, explicitly-named
+  // debug global rather than exposing the whole module. Never written
+  // to by this module itself, never read by any production code path.
+  window.__debugGetState = () => ({ project, transportState });
 
   window.addEventListener('DOMContentLoaded', init);
 })();

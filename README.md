@@ -1607,6 +1607,169 @@ points cleared with before/after-window points surviving untouched
 (punch mode), and an unarmed track's points completely unaffected during
 another track's pass.
 
+> **SUPERSEDED by "Tape-style progressive erasure" below.** The
+> "clear everything this pass will replace, all at once, on the first
+> live sample" approach described just above was a reasonable first
+> attempt at the live-preview-staleness bug, but Mauricio's follow-up
+> clarified the actual requirement: a real tape recorder's erase head
+> only erases/replaces whatever it is CURRENTLY passing over, not the
+> whole upcoming window at once. See the next section for the corrected
+> model, which replaces every mechanism described above (`clearedForPass`
+> no longer exists in the code).
+
+## Tape-style progressive erasure (supersedes the pass above)
+
+### The refinement request
+
+The previous pass's fix cleared the ENTIRE relevant window (the whole
+curve for a normal full-pass record, or the whole `[punchIn, punchOut)`
+window for punch mode) the INSTANT the first live sample arrived — so
+old automation data for time positions the playhead hadn't even reached
+yet disappeared immediately. Mauricio's correction: "only previously
+recorded samples AT THE PLAYHEAD TIME should be replaced or deleted AS
+THE HEAD MOVES" — i.e. true tape-style punch erasure. At any moment
+during an active pass, old data must remain fully intact and visible for
+any time position AHEAD of (not yet reached by) the playhead, and gets
+erased/replaced only at the exact moment the playhead passes that
+position. This needed fixing on BOTH ends: the live preview (frontend)
+AND the final persisted result (`finalizeRecorders()`, server-side) —
+and the two must agree on exactly how far a pass actually got, including
+when the pass was stopped EARLY (before reaching the nominal window end).
+
+### Live preview (`frontend/js/app.js`)
+
+The old `clearedForPass`/one-shot-full-clear mechanism is gone entirely,
+replaced by two new pieces of per-track-per-pass state plus a function
+that recomputes the merged display from them on every playhead update:
+
+- **`recordingPass`** (`trackId -> {snapshot, windowStart, windowEnd}`):
+  seeded lazily on a track's FIRST live sample this pass. `snapshot` is a
+  frozen deep-copy of `curve.points` as they stood the INSTANT the pass
+  began — this is the "old tape" that must stay untouched ahead of the
+  erase head. `windowStart`/`windowEnd` are `punchIn`/`punchOut` for
+  punch mode, or `(pass-start-position, +Infinity)` for an open-ended
+  full pass (the erase head just keeps advancing with the playhead until
+  Stop/Pause — there's no nominal window end to compare against).
+- **`capturedSamples`** (`trackId -> [{t,v}, ...]`): the raw new samples
+  captured so far this pass, appended by `Ws.on('recording_sample')`,
+  kept SEPARATE from `curve.points` so the merge can always be recomputed
+  cleanly rather than mutating points in place.
+- **`applyProgressiveErasure(playheadPos)`**: the single function
+  implementing the tape model. For each track currently mid-pass:
+  `erasedUpTo = clamp(playheadPos, windowStart, windowEnd)`; the merged
+  curve is `[snapshot points with t < windowStart] + [captured samples
+  with t <= erasedUpTo, as new points] + [snapshot points with t >
+  erasedUpTo]`. Everything before the window: untouched original.
+  Everything from the window start up to wherever the erase head
+  currently is: new captured data. Everything beyond the erase head
+  (not yet reached): STILL the original snapshot, unchanged.
+
+**Critically, this is driven by the PLAYHEAD, not by sample arrival.**
+`startRaf()`'s `tick()` — the same raf loop that already runs every
+animation frame during playback/recording to update the playhead
+position — now also calls `applyProgressiveErasure(pos)` on every frame
+while `recording`. This matters because MIDI CC messages can arrive in
+sparse bursts (a held fader sends nothing while not moving), but the
+playhead moves continuously — erasure must track time, not events. The
+`recording_sample` handler also calls it once immediately on each new
+sample for extra responsiveness, but the raf-driven call is what
+actually keeps the erase boundary advancing smoothly between samples.
+
+`recordingPass`/`capturedSamples` reset to `{}` on: a new `'armed'`
+pass (fresh snapshot per track next pass), `loadProject`, and pulling
+the server's real finalized result (`reloadCurvesIfRecorded*`).
+
+### Finalized/persisted result (`finalizeRecorders()`, `server/index.js`
+### + `splicePoints()`, `server/curve.js`)
+
+`splicePoints(existingPoints, newPoints, punchIn, actualEnd)` —
+previously `splicePoints(existing, newPoints, punchIn, punchOut)` — now
+takes an `actualEnd` boundary instead of always using the nominal
+`punchOut`. `actualEnd` is computed in `finalizeRecorders()` per-track as:
+
+- **Punch mode**: `actualEnd = clamp(lastCapturedSampleT, windowStart, punchOut)`
+  — the last sample this specific pass actually captured for this track,
+  clamped to stay within `[windowStart, punchOut]`. If the pass ran all
+  the way to `punchOut`, `actualEnd === punchOut` and the result is
+  IDENTICAL to the old unconditional full-window replace — no regression
+  for the common case. If the pass stopped EARLY (partway through the
+  punch window), `actualEnd` is wherever capture actually reached, and
+  everything from there to `punchOut` (and beyond) is preserved exactly
+  as it stood before the pass — the tape head never passed over it.
+- **Non-punch (open-ended full pass)**: `actualEnd = lastCapturedSampleT`
+  directly — there's no nominal window end to compare against; the pass
+  naturally ends wherever it was stopped, and anything past that point
+  (e.g. a track whose curve already extended further) is preserved
+  rather than unconditionally wiped, which is the actual behavior change
+  from the previous pass's full-curve replace for non-punch recording.
+- `rec.windowStart` (already tracked per-recorder since the gap-fill
+  feature, set in the `'play'` WS handler for every active recorder,
+  punch or not) is the left boundary either way.
+- **Zero samples captured** (`rec.samples.length === 0`, e.g. an armed
+  track whose control was never touched this pass): `finalizeRecorders()`
+  already `continue`s before reaching any of this logic — unchanged,
+  "preserve everything" behavior, matching the live-preview side (a
+  track with no `recordingPass` entry never gets touched either, since
+  that entry is only seeded on a track's first live sample).
+
+### Consistency between live preview and finalize
+
+Both sides key off the SAME two facts: where this pass's window started
+(`windowStart`/`punchIn`), and where capture ACTUALLY reached (the last
+accepted sample's timestamp, tracked identically server-side via
+`rec.samples`' last entry, and client-side via the live playhead chasing
+the same samples in near-real-time). At the moment recording stops, the
+live preview's erase boundary and finalize's `actualEnd` converge on the
+same value — Stop/Pause always happens at-or-after the last sample was
+captured, so the live view never shows more erased than finalize will
+actually persist.
+
+### Verified
+
+**Server-side** (`test/progressive_erasure.test.js`, run via
+`PORT=7897 node test/progressive_erasure.test.js` — 4/4 passing):
+1. **Early-stop proof** (the case that actually distinguishes this from
+   the previous pass): pre-seeded a track's curve `t=0..10` with a
+   distinctive `v=t*10` pattern, punch window `[2,9)`, fed live samples
+   only up to `t≈6`, then stopped. Confirmed: `t<2` unchanged original,
+   `2<=t<=6` replaced with new captured points (verified by checking the
+   point `id`s are NOT the original `orig_*` ids, not just by value,
+   since the gap-fill sample at `windowStart` legitimately seeds from
+   the original curve's own value there), and `t>6` through `t=10`
+   (including the nominal `punchOut=9` itself) PRESERVED as the original
+   values — proving early stop does NOT blank the rest of the nominal
+   window.
+2. **Full-pass-to-punchOut regression guard**: a pass that runs all the
+   way to `punchOut` still replaces the ENTIRE `[punchIn, punchOut)`
+   window, matching the pre-refinement behavior exactly — no regression
+   for the common case.
+3. **Zero-samples edge case**: an armed track whose control is never
+   touched during a pass has its curve completely unchanged (point
+   count and every value/id identical before/after).
+4. **Non-punch open-ended early stop**: an ordinary (no punch segment)
+   pass stopped early also preserves old data past the stop point —
+   proving the fix isn't punch-mode-specific.
+
+**Live-preview side** (raw-CDP-driven headless Chrome against a real
+running instance — not a reimplementation, same methodology as prior
+passes): loaded a project with a pre-seeded `t=0..10` curve, armed the
+track via its real Rec checkbox, set punch `[2,9)` via the real numeric
+inputs, clicked the real Record/Play buttons, then advanced the
+(headless-Chrome-has-no-real-audio-device, so monkeypatched at the ONE
+`AudioEngine.currentPosition()` call startRaf() reads — no app.js
+recording/erasure logic touched) simulated playhead from `2` to `5`
+while feeding live `midi_cc` WS messages the real Web MIDI listener path
+would otherwise supply, then read `project.motionTracks[].curve.points`
+straight out of app.js's own closure via a narrow, explicitly-named
+debug accessor (`window.__debugGetState`, see its comment in app.js —
+read-only, never written to by production code, same pattern as the
+pre-existing `window.__replaceAudioTrackId` precedent). Confirmed: `t=0,1`
+(before the window) still the original points; `t=2..4.5` (erased up to
+the simulated playhead at `5`) are new `live_`-prefixed points; `t=6`
+through `t=10` (ahead of the playhead, still inside the nominal `[2,9)`
+window) are STILL the untouched original `orig_*` points — the exact
+tape-model proof the refinement request asked for.
+
 ### Keyboard shortcuts (new — this app previously had zero keyboard handling)
 
 All shortcuts are suppressed while focus is in any text/number input,
