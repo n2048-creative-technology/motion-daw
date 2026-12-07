@@ -26,6 +26,9 @@
 // backend on Record.
 const Timeline = (() => {
   const PX_PER_SEC_DEFAULT = 80;
+  const PX_PER_SEC_MIN = 10, PX_PER_SEC_MAX = 400; // matches #zoomRange min/max in index.html
+  const VZOOM_MIN = 0.4, VZOOM_MAX = 1; // matches #vZoomRange min/max in index.html
+  const TRACK_HEAD_WIDTH = 180; // matches .track-head { width: 180px } in style.css
   let pxPerSec = PX_PER_SEC_DEFAULT;
   let durationSec = 60;
   let playheadSec = 0;
@@ -34,24 +37,39 @@ const Timeline = (() => {
   const BASE_AUDIO_H = 90;
   const BASE_MOTION_H = 110;
   const MIN_ROW_H = 45; // below this, track-head controls start overlapping/clipping
-  const COLLAPSED_ROW_H_FRACTION = 0.4; // collapsed lane height, as a fraction of the expanded height at the SAME vertical zoom level
-  const MIN_COLLAPSED_ROW_H = 26; // floor so the waveform/curve strip stays minimally legible even collapsed
+  // Collapsed-track lane sizing: when a track's head is collapsed (hiding
+  // the full control panel down to just name+color+essential toggles),
+  // the ROW no longer needs to be tall enough to fit that control panel —
+  // so instead of shrinking the lane to match a smaller head (the
+  // PREVIOUS pass's behavior: collapsed lane = 0.4x the expanded lane,
+  // which just wasted the freed-up space), the lane now GROWS to use the
+  // space the full control panel would otherwise have occupied, maximizing
+  // the automation-curve/waveform display area per Mauricio's instruction.
+  // The boost factor is a deliberately conservative estimate of "how much
+  // taller can the lane get while the collapsed head still looks like a
+  // normal, uncluttered single-line row" — tuned by eye against the
+  // existing track-head CSS padding/line-height, not derived from a precise
+  // pixel measurement of the hidden control panel (v1 scope, same posture
+  // as the rest of this collapse feature).
+  const COLLAPSED_LANE_BOOST = 1.8;
+  const MAX_COLLAPSED_ROW_H = 420; // ceiling so one collapsed track can't swallow the whole viewport at high vertical zoom
   let vZoomFactor = 1.0; // 1.0 = today's default sizes; smaller = more rows visible
 
   // Lane (and row) height is the product of TWO independent axes:
   //   - vertical zoom (vZoomFactor): scales the base height continuously
-  //   - collapsed/expanded (per-track): when collapsed, further shrinks
-  //     that zoomed height down to COLLAPSED_ROW_H_FRACTION of it, so a
-  //     collapsed track at a given zoom level is always shorter than an
-  //     expanded one at that same zoom level, composing rather than
-  //     fighting with the zoom slider.
-  function audioLaneHeight(collapsed) {
-    const expanded = Math.max(MIN_ROW_H, Math.round(BASE_AUDIO_H * vZoomFactor));
-    return collapsed ? Math.max(MIN_COLLAPSED_ROW_H, Math.round(expanded * COLLAPSED_ROW_H_FRACTION)) : expanded;
+  //   - collapsed/expanded (per-track): when collapsed, the lane is BOOSTED
+  //     (not shrunk) relative to that zoomed expanded height, because the
+  //     head's full control panel no longer needs the room — see comment
+  //     above COLLAPSED_LANE_BOOST.
+  function audioLaneHeight(collapsed, zoomOverride) {
+    const z = zoomOverride !== undefined ? zoomOverride : vZoomFactor;
+    const expanded = Math.max(MIN_ROW_H, Math.round(BASE_AUDIO_H * z));
+    return collapsed ? Math.min(MAX_COLLAPSED_ROW_H, Math.round(expanded * COLLAPSED_LANE_BOOST)) : expanded;
   }
-  function motionLaneHeight(collapsed) {
-    const expanded = Math.max(MIN_ROW_H, Math.round(BASE_MOTION_H * vZoomFactor));
-    return collapsed ? Math.max(MIN_COLLAPSED_ROW_H, Math.round(expanded * COLLAPSED_ROW_H_FRACTION)) : expanded;
+  function motionLaneHeight(collapsed, zoomOverride) {
+    const z = zoomOverride !== undefined ? zoomOverride : vZoomFactor;
+    const expanded = Math.max(MIN_ROW_H, Math.round(BASE_MOTION_H * z));
+    return collapsed ? Math.min(MAX_COLLAPSED_ROW_H, Math.round(expanded * COLLAPSED_LANE_BOOST)) : expanded;
   }
   // head content scale: below ~70% zoom, shrink font/padding/gap so the
   // name/color/min-max/learn/fader/hwtarget/delete rows don't overflow an
@@ -67,14 +85,21 @@ const Timeline = (() => {
 
   // ---- per-track collapse/expand (independent of vertical zoom) ----
   // Transient UI state, not persisted to project JSON — same treatment as
-  // horizontal/vertical zoom. Collapsed = true means "collapsed" (hide the
-  // full control set, show only name+color+Rec/Mute). Default: collapsed,
-  // per the request to save vertical space by default. Keyed by trackId.
-  const collapsedTracks = new Set();
-  function isCollapsed(trackId) { return collapsedTracks.has(trackId); }
+  // horizontal/vertical zoom. DEFAULT IS COLLAPSED for every track (per
+  // Mauricio's instruction — this flips the PREVIOUS pass's actual default,
+  // which was expanded despite a comment here claiming otherwise: the old
+  // `collapsedTracks` Set started empty, and isCollapsed() returned false
+  // for anything not explicitly added to it, so every track rendered
+  // EXPANDED until a user manually clicked the collapse toggle). We now
+  // track the INVERSE — `expandedTracks`, a Set of track ids the user has
+  // explicitly chosen to expand — so any track id not yet seen (including
+  // every track in a freshly loaded/created project) is collapsed by
+  // default with zero special-casing needed at load time.
+  const expandedTracks = new Set();
+  function isCollapsed(trackId) { return !expandedTracks.has(trackId); }
   function toggleCollapsed(trackId) {
-    if (collapsedTracks.has(trackId)) collapsedTracks.delete(trackId);
-    else collapsedTracks.add(trackId);
+    if (expandedTracks.has(trackId)) expandedTracks.delete(trackId);
+    else expandedTracks.add(trackId);
     render();
   }
 
@@ -99,6 +124,8 @@ const Timeline = (() => {
         render();
       });
     }
+    const fitBtn = document.getElementById('btnFitAll');
+    if (fitBtn) fitBtn.addEventListener('click', fitAll);
 
     // Ruler click = seek (unchanged); ruler drag = select a punch segment.
     // A plain click (no movement) still seeks, matching prior behavior.
@@ -146,14 +173,14 @@ const Timeline = (() => {
     punchIn = t0;
     punchOut = t1;
     drawRuler();
-    drawAllPunchOverlays();
+    updatePunchOverlay();
     if (!(opts && opts.fromDrag)) notifyPunchChange();
   }
   function clearPunchRange() {
     punchIn = null;
     punchOut = null;
     drawRuler();
-    drawAllPunchOverlays();
+    updatePunchOverlay();
     notifyPunchChange();
   }
   function getPunchRange() {
@@ -166,6 +193,66 @@ const Timeline = (() => {
   function timeToX(t) { return t * pxPerSec; }
   function xToTime(x) { return x / pxPerSec; }
 
+  // ---- Zoom-to-fit / Show-all ----
+  // Computes, at CLICK TIME (live against current project + current
+  // viewport size — never cached), the horizontal pxPerSec and vertical
+  // vZoomFactor that together fit the ENTIRE project (full duration, every
+  // audio+motion track at its CURRENT collapsed/expanded state) inside the
+  // current #timelineScroll viewport with no scrolling needed, then
+  // applies both simultaneously and re-renders. Clamped to the same
+  // min/max the manual sliders already enforce (#zoomRange / #vZoomRange
+  // in index.html) — an extremely long project or a huge track count may
+  // still need some scrolling at the zoom floor rather than rendering
+  // illegibly small, which is the accepted tradeoff per spec.
+  function fitAll() {
+    const scrollEl = document.getElementById('timelineScroll');
+    if (!scrollEl || !project) return;
+    const viewportW = scrollEl.clientWidth;
+    const viewportH = scrollEl.clientHeight;
+    const rulerH = rulerCanvas() ? (rulerCanvas().height || 28) : 28;
+
+    // ---- horizontal: fit full project duration into (viewport - track-head column) ----
+    const laneViewportW = Math.max(50, viewportW - TRACK_HEAD_WIDTH);
+    const neededPxPerSec = durationSec > 0 ? laneViewportW / durationSec : PX_PER_SEC_MAX;
+    pxPerSec = Math.max(PX_PER_SEC_MIN, Math.min(PX_PER_SEC_MAX, neededPxPerSec));
+    const zoomRangeEl = document.getElementById('zoomRange');
+    if (zoomRangeEl) zoomRangeEl.value = pxPerSec;
+
+    // ---- vertical: fit every audio+motion track's row height into (viewport - ruler) ----
+    const laneViewportH = Math.max(10, viewportH - rulerH);
+    const audioCount = (project.audioTracks || []).length;
+    const motionCount = (project.motionTracks || []).length;
+    const totalTracks = audioCount + motionCount;
+    if (totalTracks > 0) {
+      // Binary-search vZoomFactor (height scales monotonically with it) for
+      // the largest value whose resulting total row-height sum still fits —
+      // cheaper than inverting audioLaneHeight/motionLaneHeight's floor/
+      // ceiling clamps analytically, and this only runs on a button click.
+      function totalHeightAtZoom(z) {
+        let sum = 0;
+        for (const t of project.audioTracks || []) sum += audioLaneHeight(isCollapsed(t.id), z);
+        for (const t of project.motionTracks || []) sum += motionLaneHeight(isCollapsed(t.id), z);
+        return sum;
+      }
+      let lo = VZOOM_MIN, hi = VZOOM_MAX;
+      if (totalHeightAtZoom(hi) <= laneViewportH) {
+        vZoomFactor = hi; // everything fits even at max zoom — use it, no need to shrink
+      } else if (totalHeightAtZoom(lo) > laneViewportH) {
+        vZoomFactor = lo; // doesn't fit even at the zoom floor — clamp and accept scrolling
+      } else {
+        for (let i = 0; i < 24; i++) {
+          const mid = (lo + hi) / 2;
+          if (totalHeightAtZoom(mid) <= laneViewportH) lo = mid; else hi = mid;
+        }
+        vZoomFactor = lo;
+      }
+      const vZoomRangeEl = document.getElementById('vZoomRange');
+      if (vZoomRangeEl) vZoomRangeEl.value = vZoomFactor;
+    }
+
+    render();
+  }
+
   function render() {
     if (!project) { container().innerHTML = ''; return; }
     const totalWidth = Math.max(800, timeToX(durationSec) + 200);
@@ -177,7 +264,7 @@ const Timeline = (() => {
     project.motionTracks.forEach((track) => container().appendChild(renderMotionTrack(track, totalWidth)));
 
     drawRuler();
-    drawAllPunchOverlays();
+    updatePunchOverlay();
   }
 
   function drawRuler() {
@@ -228,16 +315,42 @@ const Timeline = (() => {
     });
   }
 
-  function drawAllPunchOverlays() {
-    document.querySelectorAll('.punch-overlay').forEach((el) => {
-      if (punchIn === null || punchOut === null) {
-        el.style.display = 'none';
-        return;
-      }
-      el.style.display = 'block';
-      el.style.left = timeToX(punchIn) + 'px';
-      el.style.width = Math.max(0, timeToX(punchOut) - timeToX(punchIn)) + 'px';
-    });
+  // ---- Punch-selection overlay: ONE full-height strip, not per-lane boxes ----
+  // Previously each track-lane got its own small `.punch-overlay` div,
+  // absolutely positioned WITHIN that lane — so it only ever spanned one
+  // lane's height (not a true "this time range, across every track" DAW
+  // punch/loop highlight) and, because it lived inside a lane that itself
+  // could be repositioned/resized by collapse+vertical-zoom changes, it
+  // could visually drift out of alignment with the ruler's own In/Out
+  // markers. Fixed by using a SINGLE overlay element (`#punchOverlayFull`,
+  // a sibling of `#tracksContainer` inside `#timelineScroll`, see
+  // index.html/style.css) whose left/width come from the exact same
+  // `timeToX()` the ruler and curves use (so it's always pixel-aligned
+  // with the ruler's shaded punch region), offset by `TRACK_HEAD_WIDTH` to
+  // land in the same coordinate space as lane content (which starts AFTER
+  // the sticky head column), and whose top/height span from just below
+  // the ruler down through the full rendered height of every track row —
+  // not one lane's height. Being a plain absolutely-positioned element
+  // inside the same scrollable `#timelineScroll` container as
+  // `#tracksContainer` (not `position:fixed`/`sticky`), it scrolls
+  // together with the track content on both axes automatically — no
+  // manual scroll-offset tracking needed, unlike the sticky ruler which
+  // needs its own `position:sticky` treatment for VERTICAL scroll only.
+  function punchOverlayEl() { return document.getElementById('punchOverlayFull'); }
+  function updatePunchOverlay() {
+    const el = punchOverlayEl();
+    if (!el) return;
+    if (punchIn === null || punchOut === null) {
+      el.style.display = 'none';
+      return;
+    }
+    const rulerH = rulerCanvas() ? rulerCanvas().offsetHeight : 28;
+    const contentH = container().offsetHeight; // sum of every rendered track-row's actual height
+    el.style.display = 'block';
+    el.style.top = rulerH + 'px';
+    el.style.height = Math.max(0, contentH) + 'px';
+    el.style.left = (TRACK_HEAD_WIDTH + timeToX(punchIn)) + 'px';
+    el.style.width = Math.max(0, timeToX(punchOut) - timeToX(punchIn)) + 'px';
   }
 
   // ---- Audio track row ----
@@ -246,9 +359,9 @@ const Timeline = (() => {
     row.className = 'track-row audio-track';
     row.dataset.trackId = track.id;
 
-    const headH = audioLaneHeight();
-    const scale = headScale();
     const collapsed = isCollapsed(track.id);
+    const headH = audioLaneHeight(collapsed);
+    const scale = headScale();
 
     const head = document.createElement('div');
     head.className = 'track-head' + (collapsed ? ' collapsed' : '');
@@ -303,8 +416,6 @@ const Timeline = (() => {
     canvas.height = headH;
     lane.appendChild(canvas);
 
-    lane.appendChild(makePunchOverlay());
-
     const playheadEl = document.createElement('div');
     playheadEl.className = 'lane-playhead';
     playheadEl.style.cssText = 'position:absolute;top:0;bottom:0;width:1px;background:#e15555;pointer-events:none;';
@@ -335,9 +446,9 @@ const Timeline = (() => {
     row.className = 'track-row motion-track';
     row.dataset.trackId = track.id;
 
-    const headH = motionLaneHeight();
-    const scale = headScale();
     const collapsed = isCollapsed(track.id);
+    const headH = motionLaneHeight(collapsed);
+    const scale = headScale();
 
     const head = document.createElement('div');
     head.className = 'track-head' + (collapsed ? ' collapsed' : '');
@@ -430,8 +541,6 @@ const Timeline = (() => {
     canvas.height = headH;
     lane.appendChild(canvas);
 
-    lane.appendChild(makePunchOverlay());
-
     const playheadEl = document.createElement('div');
     playheadEl.className = 'lane-playhead';
     playheadEl.style.cssText = 'position:absolute;top:0;bottom:0;width:1px;background:#e15555;pointer-events:none;';
@@ -444,13 +553,6 @@ const Timeline = (() => {
     row.appendChild(head);
     row.appendChild(lane);
     return row;
-  }
-
-  function makePunchOverlay() {
-    const el = document.createElement('div');
-    el.className = 'punch-overlay';
-    el.style.cssText = 'position:absolute;top:0;bottom:0;background:rgba(225,85,85,0.12);border-left:1px dashed #e15555;border-right:1px dashed #e15555;pointer-events:none;display:none;';
-    return el;
   }
 
   function valueToY(v, track, height) {
@@ -640,6 +742,6 @@ const Timeline = (() => {
 
   return {
     init, setProject, setDuration, setPlayhead, render, drawMotionCurve,
-    getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange,
+    getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
   };
 })();

@@ -16,6 +16,7 @@
       <input id="projectNameInput" placeholder="project name" style="display:none" />
       <button id="btnSaveProject" title="Create a named snapshot of the current (already-autosaved) state">Save (snapshot)</button>
       <button id="btnRevertProject" title="Revert live project to the last saved snapshot" disabled>Revert to snapshot</button>
+      <button id="btnDeleteProject" title="Permanently delete the currently loaded project" disabled>Delete project</button>
       <span id="currentProjectLabel" class="status-text" style="font-weight:600;color:var(--accent)"></span>
       <span id="projectStatus" class="status-text"></span>
     </div>
@@ -68,10 +69,12 @@
         <span class="spacer"></span>
         <label>Zoom <input id="zoomRange" type="range" min="10" max="400" value="80" /></label>
         <label>Row height <input id="vZoomRange" type="range" min="0.4" max="1" step="0.05" value="1" /></label>
+        <button id="btnFitAll" title="Auto-compute horizontal + vertical zoom to show the whole project with no scrolling">⛶ Fit all</button>
       </div>
       <div id="timelineScroll">
         <canvas id="rulerCanvas" height="28"></canvas>
         <div id="tracksContainer"></div>
+        <div id="punchOverlayFull" class="punch-overlay-full" style="display:none"></div>
       </div>
     </section>
   </main>

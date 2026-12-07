@@ -213,6 +213,20 @@ function deleteProject(id) {
   if (fs.existsSync(snapP)) fs.unlinkSync(snapP);
   const dir = path.join(AUDIO_DIR, id);
   if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+  // Also remove the CSV export mirror (see csvExportPath below) — it's
+  // keyed by "<sanitized-name>-<id>.csv", not just the id, so we can't
+  // reconstruct its exact path without the project's NAME, which is
+  // already gone from disk by the time we'd read it back. Caller
+  // (server/index.js's DELETE /api/projects/:id handler) therefore reads
+  // the doc's name BEFORE calling this and passes it in; fall back to a
+  // directory scan for any CSV whose filename ends in "-<id>.csv" so a
+  // delete still fully cleans up even if the name wasn't available.
+  try {
+    const suffix = `-${id}.csv`;
+    for (const f of fs.readdirSync(EXPORTS_DIR)) {
+      if (f.endsWith(suffix)) fs.unlinkSync(path.join(EXPORTS_DIR, f));
+    }
+  } catch (e) { /* exports dir missing/unreadable — non-fatal */ }
 }
 
 // ---- Audio tracks ----

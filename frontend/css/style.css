@@ -61,7 +61,21 @@ select, input {
    chain, or the browser grows the box to fit content instead of scrolling
    it — without this, only the first track row was ever visible. */
 #timelineScroll { flex: 1; overflow: auto; position: relative; background: var(--bg); min-height: 0; }
-#rulerCanvas { position: sticky; top: 0; z-index: 5; background: var(--bg2); border-bottom: 1px solid var(--border); display: block; }
+/* #rulerCanvas needs a left margin matching .track-head's width so its
+   t=0 pixel lines up with where a track-lane's own t=0 actually renders
+   (lanes start AFTER the 180px sticky head column within each track-row,
+   but the ruler canvas itself has no head column before it) — without
+   this, the ruler's time ticks/In-Out markers are offset from the actual
+   curve/waveform content by exactly one head-column width at every
+   scroll position. See timeline.js's TRACK_HEAD_WIDTH constant — keep
+   this margin in sync with .track-head's width below if that ever changes. */
+#rulerCanvas { position: sticky; top: 0; z-index: 5; background: var(--bg2); border-bottom: 1px solid var(--border); display: block; margin-left: 180px; }
+
+/* Containing block for the single full-height punch-selection overlay
+   (see timeline.js's updatePunchOverlay()) — absolutely positioned
+   relative to this, not to any one track-lane, so it can span every
+   track's full vertical stack as one strip instead of per-lane boxes. */
+#tracksContainer { position: relative; }
 
 .track-row { display: flex; border-bottom: 1px solid var(--border); position: relative; }
 .track-head {
@@ -122,7 +136,23 @@ select, input {
 #btnRecord.armed { background: var(--danger); color: #fff; }
 .punch-controls { display: flex; align-items: center; gap: 8px; margin-left: 10px; font-size: 11px; }
 .punch-controls label { display: flex; flex-direction: column; gap: 1px; font-size: 10px; color: var(--text-dim); }
-.punch-overlay { z-index: 2; }
+/* Single full-height punch-selection overlay strip (replaces the old
+   per-track-lane boxes, which didn't span full height and could drift
+   out of alignment with the ruler — see timeline.js's
+   updatePunchOverlay()). Positioned absolute relative to #timelineScroll
+   (position:relative, overflow:auto), so it scrolls in sync with
+   #tracksContainer both horizontally and vertically without any manual
+   scroll-offset math — top/left/width/height are set directly in JS from
+   the same timeToX() the ruler/curves use, recomputed on every render()
+   and punch-range change. */
+.punch-overlay-full {
+  position: absolute;
+  background: rgba(225,85,85,0.12);
+  border-left: 1px dashed #e15555;
+  border-right: 1px dashed #e15555;
+  pointer-events: none;
+  z-index: 2;
+}
 .playback-service-panel { display: flex; align-items: center; gap: 6px; margin-left: 10px; padding-left: 10px; border-left: 1px solid var(--border); }
 
 .mixer-panel {

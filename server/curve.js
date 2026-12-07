@@ -106,13 +106,21 @@ module.exports = { evaluateCurve, resampleToPoints, sortPoints, splicePoints, co
  * two callers can never drift from each other's move-generation logic.
  * Muted motion tracks are skipped entirely (never evaluated/included).
  */
-function computeMoveCommands(motionTracks, t) {
+function computeMoveCommands(motionTracks, t, valueOverrides) {
   const byNode = new Map();
   for (const track of motionTracks || []) {
     if (track.muted) continue;
     if (!track.hardwareTarget || track.hardwareTarget.nodeId === undefined) continue;
-    const value = evaluateCurve(track.curve, t);
-    if (value === null) continue;
+    // valueOverrides (optional Map<trackId, number>): lets a caller feed a
+    // LIVE value instead of evaluating the persisted curve — used by
+    // server/index.js's startSerialTicker() so a track currently being
+    // actively recorded drives real hardware from "what the fader is
+    // doing right now" rather than stale pre-existing curve data (see
+    // README "Live hardware drive during recording"). Playback-service.js
+    // never passes this, so its headless-loop behavior is unaffected.
+    const hasOverride = valueOverrides && valueOverrides.has(track.id);
+    const value = hasOverride ? valueOverrides.get(track.id) : evaluateCurve(track.curve, t);
+    if (value === null || value === undefined) continue;
     const nodeId = track.hardwareTarget.nodeId;
     const entry = byNode.get(nodeId) || { node: nodeId };
     if (track.hardwareTarget.axis === 'x') entry.x = value;

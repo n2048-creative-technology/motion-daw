@@ -25,7 +25,11 @@ const { WebSocketServer } = require('ws');
 const { v4: uuidv4 } = require('uuid');
 
 const store = require('./project-store');
-const { evaluateCurve, resampleToPoints, splicePoints, computeMoveCommands } = require('./curve');
+const { evaluateCurve, splicePoints, computeMoveCommands } = require('./curve');
+// NOTE: resampleToPoints is intentionally NOT imported here anymore — see
+// finalizeRecorders() below ("no simplification on finalize" reversal).
+// It's left exported from server/curve.js as unused-but-available dead code
+// in case a future pass wants an opt-in simplify/export step.
 const { SerialLink } = require('./serial-link');
 const { PlaybackService } = require('./playback-service');
 
@@ -81,6 +85,13 @@ app.put('/api/projects/:id', (req, res) => {
 });
 
 app.delete('/api/projects/:id', (req, res) => {
+  // If the playback-service is currently looping THIS project, auto-stop
+  // it first rather than deleting the file out from under an active
+  // loop (which would otherwise leave the service referencing a
+  // now-missing project on its next tick/status call).
+  if (playbackService.status().projectId === req.params.id) {
+    playbackService.stop();
+  }
   store.deleteProject(req.params.id);
   res.json({ ok: true });
 });
@@ -470,6 +481,7 @@ function handleIncomingMidiCc(msg) {
   const t = transport.position + (Date.now() - transport.playStartedAtMs) / 1000;
   const punchActive = transport.punchIn !== null && transport.punchOut !== null;
   const withinPunch = !punchActive || (t >= transport.punchIn && t < transport.punchOut);
+  const nowMs = Date.now();
   for (const rec of transport.activeRecorders.values()) {
     if (
       rec.binding &&
@@ -478,7 +490,47 @@ function handleIncomingMidiCc(msg) {
       rec.binding.controller === msg.controller
     ) {
       if (!withinPunch) continue; // pre-roll or past punch-out: no capture, but keep running
+      // ---- 30 samples/sec capture cap (per track, per recording pass) ----
+      // With up to 8 motion tracks recording simultaneously, forwarding
+      // every raw hardware MIDI message straight into rec.samples (and
+      // broadcasting a 'recording_sample' WS message for each one, which
+      // drives a frontend canvas redraw per message — see app.js's
+      // Ws.on('recording_sample')) made the browser UI "super slow": 8
+      // tracks x an uncapped hardware rate (some controllers send CC
+      // continuously, well over 200/sec while a fader is in motion) meant
+      // potentially 1000+ redraw/WS events per second in aggregate. This
+      // throttle is applied HERE, at the exact point samples are accepted
+      // for recording/live-redraw purposes — the earliest point in the
+      // pipeline where it's unambiguous which recorder+pass a sample
+      // belongs to (letting us throttle per-track independently), and
+      // because throttling here ALSO caps the 'recording_sample' broadcast
+      // volume for free (no separate broadcast-side throttle needed) and
+      // the per-sample curve redraw it drives on the frontend — the two
+      // things actually causing the slowdown. The live MIDI meter path
+      // (broadcast({type:'midi_cc',...}) above, feeding Mixer.setValue) is
+      // NOT throttled: it's cheap (one fader DOM/canvas update, not a
+      // full curve redraw) and was not implicated in the reported
+      // slowdown, so it's left at full hardware rate for maximum meter
+      // responsiveness. 30/sec means one accepted sample every ~33.3ms;
+      // anything arriving sooner is simply dropped for capture purposes
+      // (the physical fader keeps moving in reality — we're just
+      // sampling it at a fixed cadence instead of raw MIDI rate).
+      const SAMPLE_INTERVAL_MS = 1000 / 30;
+      if (rec.lastAcceptedAtMs !== null && (nowMs - rec.lastAcceptedAtMs) < SAMPLE_INTERVAL_MS) {
+        continue;
+      }
       const value = rec.min + (msg.value / 127) * (rec.max - rec.min);
+      // Value-based no-op filter (on top of the time-based 30Hz cap above):
+      // if the control genuinely hasn't moved since the last ACCEPTED
+      // sample, there's nothing new to capture or redraw — skip without
+      // even advancing the throttle clock, so the next real movement is
+      // judged against the last REAL change, not this no-op tick. This is
+      // the low-risk "compress the datastream" improvement from req #2
+      // (see README \"Realtime datastream — what was/wasn't done\" for the
+      // other options considered and why they weren't adopted).
+      if (typeof rec.lastAcceptedValue === 'number' && value === rec.lastAcceptedValue) {
+        continue;
+      }
       // Gap-fill: before this pass's FIRST real sample for this track, hold
       // flat at the control's last-known position (from any prior
       // interaction — live meter, earlier pass, etc.) rather than leaving
@@ -491,10 +543,18 @@ function handleIncomingMidiCc(msg) {
             ? rec.gapFillValue
             : value; // no last-known value AND no prior curve data: hold at this first real value itself (flat zero-length gap)
           rec.samples.push({ t: rec.windowStart, v: heldValue });
+          rec.liveValue = heldValue;
           broadcast({ type: 'recording_sample', trackId: rec.trackId, t: rec.windowStart, v: heldValue });
         }
       }
       rec.samples.push({ t, v: value });
+      rec.lastAcceptedAtMs = nowMs;
+      rec.lastAcceptedValue = value;
+      // Latest accepted LIVE sample value, read by startSerialTicker() so
+      // real hardware follows this fader gesture in near-real-time WHILE
+      // it's being recorded, not just on the next tick after finalize —
+      // see README "Live hardware drive during recording".
+      rec.liveValue = value;
       broadcast({ type: 'recording_sample', trackId: rec.trackId, t, v: value });
     }
   }
@@ -546,8 +606,20 @@ function startSerialTicker() {
     const doc = currentDoc();
     if (!doc || !serialLink.isOpen) return;
     // group by node id so one move command carries both axes per spec —
-    // shared with the headless loop-playback service, see computeMoveCommands
-    for (const cmd of computeMoveCommands(doc.motionTracks, t)) {
+    // shared with the headless loop-playback service, see computeMoveCommands.
+    // Live-recording override: any track currently in transport.activeRecorders
+    // drives hardware from its LATEST ACCEPTED LIVE SAMPLE (rec.liveValue,
+    // updated in handleIncomingMidiCc at the throttled 30/sec capture rate)
+    // instead of evaluating the (stale, not-yet-updated-by-this-pass)
+    // persisted curve — so real servo hardware follows Mauricio's live
+    // fader gesture WHILE it's being recorded, not just after finalize.
+    // Non-recording tracks are untouched and keep evaluating their curve
+    // exactly as before. See README "Live hardware drive during recording".
+    const liveOverrides = new Map();
+    for (const rec of transport.activeRecorders.values()) {
+      if (typeof rec.liveValue === 'number') liveOverrides.set(rec.trackId, rec.liveValue);
+    }
+    for (const cmd of computeMoveCommands(doc.motionTracks, t, liveOverrides)) {
       try { serialLink.move(cmd); } catch (e) { /* not connected */ }
     }
   }, 50); // 20Hz, well under the Master's 300ms resend window
@@ -712,6 +784,9 @@ function handleWsMessage(msg, ws) {
               min: track.min,
               max: track.max,
               samples: [],
+              lastAcceptedAtMs: null, // 30/sec capture-rate throttle state, per track per pass
+              lastAcceptedValue: null, // value-based no-op filter state
+              liveValue: null, // latest accepted sample value, for live hardware drive (see startSerialTicker)
             });
           }
         }
@@ -744,38 +819,39 @@ function finalizeRecorders() {
   if (doc) {
     for (const rec of transport.activeRecorders.values()) {
       if (rec.samples.length === 0) continue;
-      // Resampling tolerance: tightened from the original 0.5% of the
-      // track's value range down to 0.03% so a recorded performance's
-      // actual shape survives resampling far more faithfully (the live
-      // on-screen redraw during recording was already showing every raw
-      // sample — see #1/#2 — but the OLD epsilon collapsed a smooth 5s
-      // fader sweep down to as few as 2 points post-finalize, which is a
-      // much coarser curve than what was actually performed). Measured
-      // on a synthetic 5s eased fader sweep sampled at 200Hz (1001 raw
-      // samples): old epsilon (0.5%) -> 2 points (~0.4 pts/sec, max
-      // deviation from the original raw samples ~13.6 units on a 0-127
-      // scale); new epsilon (0.03%) -> ~27 points (~5.4 pts/sec, max
-      // deviation ~1.0 unit). This is a deliberate fidelity-over-
-      // editability tradeoff per Mauricio's steer — ~5 points/sec is
-      // still comfortably mouse-draggable (nowhere near "hundreds of
-      // overlapping points"), while tracking the performed gesture far
-      // more closely. Segments stay 'linear' (not 'ease') between
-      // resampled points — tried 'ease' at comparable point density and
-      // it did NOT reduce max deviation vs. linear at this density (the
-      // Douglas-Peucker-style simplifier's error metric assumes a
-      // straight-line segment, so points chosen for low linear error
-      // aren't necessarily optimal for an eased curve), so linear was
-      // kept as the simpler, already-well-tested choice. Mouse-editing
-      // the point editor can still set 'ease' per-segment afterward if
-      // Mauricio wants a specific segment smoothed by hand.
-      const points = resampleToPoints(rec.samples, { epsilon: (rec.max - rec.min) * 0.0003 });
+      // NO SIMPLIFICATION ON FINALIZE (reverses the previous pass's
+      // resampleToPoints(..., {epsilon: 0.0003}) call entirely, per
+      // Mauricio's explicit instruction): every sample ACCEPTED during
+      // this recording pass — i.e. every sample that survived the new
+      // 30/sec capture-rate throttle + value-based no-op filter in
+      // handleIncomingMidiCc above — is written straight into
+      // track.curve.points, one point per sample, 'linear' between
+      // consecutive points. No Douglas-Peucker-style error-bound
+      // collapsing, no point-count reduction of any kind. Point density
+      // in the saved curve is therefore exactly the capture rate: a
+      // continuous 3s fader move at the 30/sec cap yields ~90 points.
+      // This is a deliberate editability-vs-fidelity tradeoff in the
+      // OPPOSITE direction from the previous pass — see README "Reversal:
+      // no curve simplification on finalize" for the full writeup of why
+      // this changed (and that resampleToPoints() itself is left in
+      // server/curve.js, unused by this path, as potential future-use
+      // dead code rather than deleted).
+      const points = rec.samples.map((s, i) => ({
+        id: `rp_${i}_${Math.round(s.t * 1000)}`,
+        t: s.t,
+        v: s.v,
+        interp: 'linear',
+      }));
       try {
         const track = store.findMotionTrack(doc, rec.trackId);
         if (punchActive) {
           // Punch mode: MERGE — preserve existing points outside
           // [punchIn, punchOut) untouched, replace only the windowed
-          // region with this pass's newly resampled points. This is the
-          // critical difference from ordinary full-pass recording below.
+          // region with this pass's newly captured (raw, unsimplified)
+          // points. This is the critical difference from ordinary
+          // full-pass recording below. splicePoints' boundary logic is
+          // unchanged — it just now receives the raw per-sample points
+          // instead of a resampled/collapsed set.
           track.curve.points = splicePoints(track.curve.points, points, transport.punchIn, transport.punchOut);
         } else {
           // No punch segment was set for this pass: preserve the

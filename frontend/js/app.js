@@ -59,6 +59,7 @@
     el('currentProjectLabel').textContent = `Project: ${project.name}`;
     updateAddMotionTrackButton();
     livePreviewPointIds = {};
+    el('btnDeleteProject').disabled = false;
     await refreshSnapshotStatus();
   }
 
@@ -87,6 +88,7 @@
     if (name === null) return;
     const doc = await Api.createProject(name);
     await refreshProjectList();
+    await refreshPlaybackServiceProjectList();
     await loadProject(doc.id);
   }
 
@@ -114,6 +116,33 @@
     // view (timeline, mixer, audio buffers) reflects the restored state.
     await loadProject(restored.id);
     el('projectStatus').textContent = `reverted to snapshot: ${project.name} @ ${new Date().toLocaleTimeString()}`;
+  }
+
+  async function deleteCurrentProject() {
+    if (!project) return;
+    if (!confirm(`Permanently delete project "${project.name}"? This cannot be undone.`)) return;
+    try {
+      await Api.deleteProject(project.id);
+    } catch (e) {
+      alert('Failed to delete project: ' + e.message);
+      return;
+    }
+    // Reset the authoring UI back to "no project loaded" — don't leave
+    // stale references to data that no longer exists on disk.
+    project = null;
+    el('projectSelect').value = '';
+    el('currentProjectLabel').textContent = '';
+    el('projectStatus').textContent = 'project deleted';
+    el('btnRevertProject').disabled = true;
+    el('btnDeleteProject').disabled = true;
+    Timeline.setProject(null);
+    Timeline.render();
+    Mixer.render({ audioTracks: [], motionTracks: [] });
+    // Refresh BOTH project dropdowns (main authoring selector + the
+    // playback-service "Run on device" selector) so the deleted project
+    // disappears from both immediately, no reload needed.
+    await refreshProjectList();
+    await refreshPlaybackServiceProjectList();
   }
 
   async function refreshSnapshotStatus() {
@@ -358,14 +387,26 @@
       el('midiStatus').textContent = `MIDI: ${inputs.length} input(s)`;
       el('midiStatus').classList.toggle('online', inputs.length > 0);
       el('midiStatus').classList.toggle('offline', inputs.length === 0);
-      // No throttling/decimation of outgoing CC messages here — every
-      // MIDI message the browser receives is forwarded immediately over
-      // WS as its own 'midi_cc' message (see midi.js's handleMessage,
-      // which calls listeners synchronously per onmidimessage event, and
-      // Ws.send() here, which does a direct socket.send() with no queue/
-      // batching). The real-world capture rate ceiling is the hardware's
-      // own message rate, not anything in this pipeline. See README
-      // "Sample rate" section for the full verification writeup.
+      // No throttling/decimation of outgoing CC messages HERE — every MIDI
+      // message the browser receives is still forwarded immediately over
+      // WS as its own 'midi_cc' message (midi.js's handleMessage calls
+      // listeners synchronously per onmidimessage event, and Ws.send()
+      // here does a direct socket.send() with no queue/batching). The
+      // 30 samples/sec RECORDING-CAPTURE throttle lives server-side
+      // instead, in handleIncomingMidiCc() (server/index.js) — chosen
+      // over a client-side throttle because: (1) it's the one place that
+      // already knows which track(s)/recording-pass a given CC belongs
+      // to, so per-track throttling composes naturally with per-track
+      // 'armed'+binding state already evaluated there; (2) it also caps
+      // the 'recording_sample' broadcast volume and the per-sample curve
+      // redraw it drives on this frontend (the actual UI-slowdown culprit
+      // with 8 simultaneous recording tracks) for free, with one change
+      // instead of two; (3) the live MIDI meter feed (Ws.on('midi_cc')
+      // below) stays at full hardware rate on purpose — it's cheap and
+      // wasn't implicated in the slowdown — which would've needed a
+      // separate code path to preserve if throttled client-side before
+      // sending. See README "30 samples/sec capture rate cap" for the
+      // full writeup + verification evidence.
       WebMidi.onCc((msg) => {
         Ws.send({ type: 'midi_cc', device: msg.device, channel: msg.channel, controller: msg.controller, value: msg.value });
       });
@@ -488,6 +529,7 @@
     el('btnNewProject').addEventListener('click', createNewProject);
     el('btnSaveProject').addEventListener('click', saveProject);
     el('btnRevertProject').addEventListener('click', revertProject);
+    el('btnDeleteProject').addEventListener('click', deleteCurrentProject);
     el('projectSelect').addEventListener('change', (e) => { if (e.target.value) loadProject(e.target.value); });
 
     el('btnAddAudioTrack').addEventListener('click', () => {
@@ -628,8 +670,20 @@
     wireUi();
     Ws.connect();
     await refreshProjectList();
+    // BUG FIX: the "Run on device" playback-service panel's project
+    // dropdown (#playbackServiceProjectSelect) was wired up with a
+    // populate function (refreshPlaybackServiceProjectList(), defined
+    // above) that was never actually CALLED anywhere — not here on
+    // load, not after creating/deleting a project — so it always
+    // rendered empty regardless of how many projects existed on disk
+    // (the backend /api/projects endpoint itself was fine; this was
+    // purely a missing call on the frontend). Now populated on load,
+    // and kept in sync by the same call added to createNewProject() and
+    // deleteCurrentProject() above.
+    await refreshPlaybackServiceProjectList();
     await refreshSerialPorts();
     await refreshSerialStatusUi();
+    await refreshPlaybackServiceStatus();
     setInterval(refreshSerialStatusUi, 3000);
   }
 

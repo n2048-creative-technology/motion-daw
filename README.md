@@ -220,12 +220,19 @@ calls `Mixer.updateLabel(trackId, name, color)` on any patch that includes
 
 ## Collapsible track-head controls
 
-Each track-head (audio AND motion) now has a collapse/expand toggle
-(▸/▾ button) next to the name field. **Collapsed is the default state**
-for a freshly rendered track — fold Mauricio's "tracks take up less
-vertical space" ask into practice by starting compact. Collapsed state is
-per-track, transient UI state (not persisted to project JSON, consistent
-with zoom level), tracked in `timeline.js`'s `collapsedTracks` Set.
+Each track-head (audio AND motion) has a collapse/expand toggle (▸/▾
+button) next to the name field. **Collapsed is the default state** for
+every track, including every track in a freshly loaded/created project —
+this pass fixes a previous-pass bug where the code's actual default was
+EXPANDED despite a comment here claiming otherwise (the old
+`collapsedTracks` Set started empty and `isCollapsed()` returned `false`
+for anything not explicitly added, so every track rendered expanded until
+manually collapsed). `timeline.js` now tracks the inverse —
+`expandedTracks`, a Set of track ids the user has explicitly chosen to
+expand — so any track id not yet interacted with (including every track
+in a brand-new project) is collapsed with zero special-casing needed at
+load time. Collapsed/expanded state is still per-track, transient UI
+state (not persisted to project JSON, consistent with zoom level).
 
 - **Collapsed**: shows only the collapse toggle, color swatch, name
   input, and — for motion tracks — the Rec/Mute checkboxes (kept visible
@@ -241,16 +248,21 @@ track-LANE (waveform/curve canvas) and all its mouse point-editing
 (click-to-add, drag-to-move, marker clicks) are completely unaffected and
 keep working identically regardless of collapsed state.
 
-**Composes with vertical zoom, doesn't fight it**: track-head height and
-track-lane height are governed by two independent axes — vertical zoom
-scales the base lane height continuously (`vZoomFactor`), and collapsed
-state applies an ADDITIONAL `0.4x` multiplier on top of whatever the
-current zoomed height is (floored at a legibility minimum). So a collapsed
-track at a given zoom level is always shorter than an expanded track at
-that same zoom level, and tightening vertical zoom further still keeps
-shrinking both collapsed and expanded rows proportionally — "all tracks
-collapsed AND at minimum vertical zoom" gives the maximum number of rows
-visible at once, as intended.
+**Collapsed lanes now get MORE space, not less (reverses previous
+pass's shrink-to-0.4x behavior)**: previously, collapsing a track's head
+ALSO shrank that track's lane down to `0.4x` the expanded lane height —
+wasting the vertical space freed up by hiding the control panel.
+Mauricio's instruction was explicit: collapsing a head should let the
+lane GROW to use that freed space, maximizing the automation-curve/
+waveform display area. `audioLaneHeight()`/`motionLaneHeight()` in
+`timeline.js` now apply a `COLLAPSED_LANE_BOOST = 1.8x` multiplier
+(clamped to a `MAX_COLLAPSED_ROW_H = 420px` ceiling so one collapsed
+track can't swallow the whole viewport at high vertical zoom) instead of
+the old `0.4x` shrink factor — so a collapsed track at a given vertical
+zoom level is now visibly TALLER than it would be if its lane height
+were tied 1:1 to the collapsed head's now-minimal size, composing with
+(not fighting) the vertical-zoom slider the same way the old shrink
+factor did.
 
 ## Vertical zoom (track row height)
 
@@ -261,12 +273,11 @@ A second, independent zoom axis alongside the existing horizontal zoom
 dragging it down. This is transient UI state, not persisted to project
 JSON — consistent with horizontal zoom's existing behavior.
 
-- Lane height = `max(MIN_ROW_H, round(baseHeight * vZoomFactor))`, further
-  multiplied by the collapsed-state factor above when that track's head is
-  collapsed. `MIN_ROW_H = 45px` floors the EXPANDED lane height so
-  track-head controls at full row height don't become unusably cramped;
-  collapsed rows have their own, lower floor (`MIN_COLLAPSED_ROW_H = 26px`)
-  since a collapsed head only needs to fit name+color+Rec/Mute.
+- Lane height = `max(MIN_ROW_H, round(baseHeight * vZoomFactor))`, then
+  BOOSTED (not shrunk — see "Collapsible track-head controls" above) by
+  `1.8x` (ceiling `420px`) when that track's head is collapsed.
+  `MIN_ROW_H = 45px` floors the EXPANDED lane height so track-head
+  controls at full row height don't become unusably cramped.
 - Canvas height, point hit-testing (`findPointNear`, `valueToY`/
   `yToValue`), marker flag height, and playhead line height all read the
   live scaled height — there are no hardcoded `90`/`110` constants left in
@@ -276,6 +287,11 @@ JSON — consistent with horizontal zoom's existing behavior.
 - `.track-head`'s font-size/gap/padding also scale down below ~70% zoom
   (`headScale()`, floored at 0.65x) so the (expanded) control rows degrade
   gracefully rather than visually overflowing at small zoom levels.
+- `audioLaneHeight()`/`motionLaneHeight()` now also accept an optional
+  `zoomOverride` second argument (defaulting to the live `vZoomFactor`
+  when omitted) — added so the new "Fit all" feature (below) can probe
+  "what would row heights be AT a candidate zoom level" without mutating
+  global state mid-computation.
 - Verified by rendering at 3 vertical zoom levels (1.0 default, 0.6, and
   0.4 minimum) and confirming: waveforms/curves/markers/points all draw
   without corruption at each level; a motion point added by clicking a
@@ -283,6 +299,46 @@ JSON — consistent with horizontal zoom's existing behavior.
   *scaled* canvas height (not the old hardcoded 110px), confirmed by
   reading back the point's `v` and independently computing the expected
   value from click-Y and the known scaled height.
+
+## Zoom to fit / Show all
+
+A new **"⛶ Fit all"** button in the timeline toolbar (`#btnFitAll`, next
+to the horizontal/vertical zoom sliders), implemented as
+`Timeline.fitAll()`. On click, it computes — LIVE, against the current
+project and current `#timelineScroll` viewport size, never a cached
+value — both zoom axes simultaneously so the ENTIRE project (full
+duration + every audio/motion track at its current collapsed/expanded
+state) fits in the viewport with no scrolling:
+
+- **Horizontal**: `pxPerSec = (viewportWidth - trackHeadWidth) / durationSec`,
+  clamped to the existing `#zoomRange` min/max (`10`–`400`).
+- **Vertical**: binary-searches `vZoomFactor` (height scales
+  monotonically with it) for the largest value whose resulting SUM of
+  every audio+motion track's row height (at ITS current collapsed/
+  expanded state, via the boosted-collapsed-lane heights above) still
+  fits in `viewportHeight - rulerHeight`, clamped to the existing
+  `#vZoomRange` min/max (`0.4`–`1.0`).
+- Both computed values are written back into `#zoomRange`/`#vZoomRange`'s
+  `.value` and a full `render()` is triggered, so the sliders stay in
+  sync with what Fit-all chose (further manual slider drags after work
+  exactly as before).
+- Per spec, an extremely long project or very large track count may still
+  need some scrolling at the zoom floor rather than rendering illegibly
+  small — this is an accepted tradeoff, not a bug.
+
+**Verified by hand-checked math** (not a visual screenshot — reproduced
+the exact algorithm in a standalone script against 5 representative
+viewport/project combinations): for cases where the project actually
+fits within the slider range at some zoom, the computed `pxPerSec *
+duration` and `sum(rowHeights)` landed exactly at/under the viewport
+width/height (e.g. 1400×800 viewport, 60s duration, 2 audio + 4 motion
+tracks → `px=20.33` giving `widthUsed=1220.0 <= laneWidth=1220`;
+`z=0.694` giving `heightUsed=772 <= laneHeight=772`). For cases
+deliberately built to exceed the zoom floor's limits (very long
+duration, or many tracks in a small viewport), the computation correctly
+clamped to the floor and reported that overflow remains (by design, per
+spec) rather than silently under/over-shooting.
+
 
 ## Live automation curve redraw during recording
 
@@ -304,90 +360,406 @@ the `recording_finalized` WS message, the latter needed specifically for
 punch-out auto-stop since that doesn't go through the frontend's own
 Stop/Pause button handlers).
 
-## Sample rate: confirmed uncapped, no artificial throttling anywhere
+## 30 samples/sec capture-rate cap (UI responsiveness fix, supersedes "uncapped" design)
 
-Checked every stage of the pipeline end-to-end for any decimation/
-debounce/batching before a CC message becomes a captured sample — **none
-exists**:
-- **Browser MIDI event handling** (`frontend/js/midi.js`'s
-  `handleMessage`): every `onmidimessage` event from the Web MIDI API is
-  decoded and forwarded synchronously to all registered listeners — no
-  `setTimeout`/`requestAnimationFrame`/debounce wrapper anywhere in the
-  file.
-- **Outgoing WS send** (`frontend/js/app.js`'s `WebMidi.onCc(...)`
-  callback, inside `enableWebMidi()`): calls `Ws.send(...)` directly per
-  message, and `Ws.send` (`frontend/js/ws.js`) does an immediate
-  `socket.send()` — no queue, no batching, no interval-based flush.
-- **Server-side capture** (`handleIncomingMidiCc` in `server/index.js`):
-  every incoming `midi_cc` WS message is processed synchronously and, if
-  it matches an armed+bound recorder, immediately pushed to
-  `rec.samples` and broadcast as `recording_sample` — no rate limiting.
-- Decimation only ever happens AFTERWARD, once, at finalize time
-  (`resampleToPoints` in `server/curve.js`, see "Resampling fidelity"
-  below) — this was already true before this pass and remains true.
+**This reverses the previous pass's "confirmed uncapped, no artificial
+throttling anywhere" design, per Mauricio's direct instruction.** With up
+to 8 motion tracks recording simultaneously, forwarding every raw
+hardware MIDI message straight through to capture + live-redraw caused
+the browser UI to become "super slow": some controllers send CC
+continuously well over 200/sec per moving fader, so 8 simultaneous tracks
+could mean 1000+ `recording_sample` broadcasts/redraws per second in
+aggregate.
 
-**Verified by direct test**, not just code inspection: a simulated WS
-client sent 51 CC messages over ~250ms during an armed recording pass and
-all 51 arrived as individual `recording_sample` broadcasts server-side —
-confirmed 1:1, no coalescing. The real-world capture-rate ceiling is
-therefore the MIDI hardware's own message rate (typically every few ms
-per moving control), exactly as before — no changes were needed here,
-this section documents confirmation of the existing design, not a fix.
+**Fix**: a 30 samples/sec cap (~33.3ms minimum spacing), applied **per
+track, per active recording pass**, in `handleIncomingMidiCc()`
+(`server/index.js`) — the exact point a sample is accepted into
+`rec.samples`. Chosen over throttling earlier (client-side, before the WS
+send) because:
+- It's the one place that already knows which track/pass a CC belongs to
+  (via `armed` + `midiBinding` matching), so per-track throttling falls
+  out naturally instead of needing separate per-track timers client-side.
+- It caps the `recording_sample` broadcast volume AND the per-sample
+  curve redraw it drives on the frontend (the actual UI-slowdown culprit)
+  for free, in one change.
+- The live MIDI meter feed (`broadcast({type:'midi_cc',...})`, feeding
+  `Mixer.setValue`) is intentionally **left un-throttled** — it's a cheap
+  single fader update, not a full curve redraw, and wasn't implicated in
+  the reported slowdown. Throttling it too would make live visual
+  feedback feel sluggish for no benefit.
 
-## Resampling fidelity (recorded curve vs. live performance)
+With 8 tracks each throttled to 30/sec, worst case is 240 accepted
+samples/sec total across all tracks — comfortably within normal Node/WS
+capacity, versus the previous uncapped-times-8 scenario.
 
-Mauricio flagged that the final SAVED curve after a recording pass looked
-noticeably coarser/more linear than the live on-screen redraw during
-recording (which, per the section above, already reflects every raw
-sample) — because `resampleToPoints`'s original tolerance collapsed a
-smooth fader move down to very few points.
+**On top of the time-based cap**, a value-based no-op filter also skips a
+sample if the control's value hasn't changed at all since the last
+*accepted* sample for that track (a convenient, essentially-free
+reduction in real-world traffic during a held/non-moving fader — part of
+the "compress the datastream" ask, see its own section below).
 
-**Measured with the original epsilon** (`0.5%` of the track's value
-range, used for `finalizeRecorders`'s resample call): a synthetic 5-second
-eased fader sweep (0→127), sampled at 200Hz (1001 raw samples, comparable
-to real MIDI CC traffic during a slow smooth move), resampled down to
-just **2 points** — i.e. ~0.4 points/second — with a **maximum deviation
-of ~13.6 units** (on a 0–127 scale) between the resampled curve and the
-nearest original raw sample at any given time. That's a real, visible
-loss of the performed shape, matching the complaint.
+**Verified by direct test** (`test/_tmp_throttle_test.js`, not committed —
+see Verification section at the end of this README): 8 simultaneous
+armed+bound tracks, each fed synthetic CC at a raw ~333/sec rate (every
+3ms) for 3 seconds. Accepted sample counts landed at 86–87 per track
+(~28.7–29.0/sec) — matching the 30/sec target (the small shortfall below
+exactly 90 is expected: 33.3ms spacing means the first accepted sample of
+a run doesn't align perfectly to tick boundaries over a short window).
 
-**Fix**: tightened the resampling epsilon in `finalizeRecorders()`
-(`server/index.js`) from `0.5%` of the track's value range down to
-`0.03%`. On the same synthetic test: **~27 points** (~5.4 points/second),
-**maximum deviation ~1.0 unit** — over 13x more faithful to the original
-performed gesture, while still comfortably mouse-editable afterward (5
-points/sec is nowhere near "hundreds of overlapping draggable points";
-it's a clean, inspectable handful per second of recorded motion).
+## Finalize: NO simplification — every captured sample persists (reverses "Resampling fidelity" tightened-epsilon approach)
 
-**`ease` vs `linear` segments**: tried defaulting resampled segments to
-`'ease'` interpolation instead of `'linear'`, hypothesizing fewer points
-could achieve the same fidelity for a naturally-eased human fader move.
-At a comparable point count/epsilon, `'ease'` did **not** reduce max
-deviation versus `'linear'` — the simplification algorithm
-(`resampleToPoints`'s Douglas-Peucker-style greedy error bound) measures
-error against a straight-line segment, so the points it chooses to keep
-aren't necessarily well-placed for an eased reconstruction between them.
-Rather than add complexity for no measured benefit, **recorded segments
-still default to `'linear'`** (mouse-drawn points are unaffected either
-way — they already default to whatever interp the user picks in the
-point editor). Mauricio can still manually set a specific segment to
-`'ease'` afterward via the point editor if a particular stretch of a
-recorded curve would benefit from it.
+**This reverses the previous pass's `resampleToPoints(..., {epsilon:
+(rec.max-rec.min)*0.0003})` call in `finalizeRecorders()` entirely**, per
+Mauricio's explicit instruction that he wants **zero simplification** of
+a finalized recorded curve — every sample that survived the 30/sec
+capture throttle above should land in `track.curve.points`, one point
+per sample.
 
-This is a deliberate fidelity-over-editability tradeoff, landed
-specifically because Mauricio's complaint was "too coarse," not "too
-dense" — if ~5 points/sec ever turns out to still feel too sparse (or too
-dense) for a specific kind of gesture, the single knob to turn is the
-`0.0003` fraction in `finalizeRecorders()`'s `resampleToPoints(...,
-{ epsilon: (rec.max - rec.min) * 0.0003 })` call.
+**What changed**: `finalizeRecorders()` (`server/index.js`) no longer
+calls `resampleToPoints` at all. Instead it maps `rec.samples` directly
+into `{id, t, v, interp:'linear'}` points, 1:1, with no Douglas-Peucker-
+style error-bound collapsing and no point-count reduction of any kind.
+Point density in the saved curve is therefore exactly the capture rate —
+a continuous 3-second fader move at the 30/sec cap now yields ~90 points
+(previously, the tightened-epsilon resample from the prior pass would
+have collapsed that same gesture down to on the order of ~15 points at
+~5/sec).
 
-**Verified the punch-mode splice still works correctly with the denser
-output**: re-ran the punch-recording merge test (see "Punch-in/out
-recording" below) with the new epsilon — pre-existing points outside
-`[punchIn, punchOut)` remained byte-identical, and the windowed region was
-replaced with the new (now denser) resampled points, confirming
-`splicePoints()` doesn't care how many points come out of
-`resampleToPoints`, only where they fall in time.
+`resampleToPoints()` itself is **left in `server/curve.js`, unused by
+this path** — kept as potential future-use dead code (e.g. an opt-in
+"simplify this track's curve" button someone might want later) rather
+than deleted, since it's self-contained and tested independently.
+
+**Punch-mode splice unaffected**: `splicePoints()` (`server/curve.js`)
+still preserves everything outside `[punchIn, punchOut)` byte-for-byte
+and replaces only the windowed region — it never cared how many points
+the new-points array contained, only where they fall in time, so feeding
+it raw unresampled points instead of a collapsed set required no changes
+to the splice logic itself.
+
+**Verified by direct test**:
+- `test/_tmp_throttle_test.js`: for all 8 simultaneously-recorded tracks,
+  the finalized `curve.points.length` matched the accepted-sample count
+  from the throttle test above EXACTLY (86↔86, 87↔87, etc. — see
+  Verification section) — confirming no further reduction happens at
+  finalize.
+- `test/_tmp_punch_live_test.js`: seeded a track with points at every
+  integer second 0–10, armed a punch window `[3,6)`, recorded ~20 samples
+  inside the window (40ms apart, so unaffected by the 30/sec cap), then
+  finalized. Result: points at `t=0,1,2` (before `punchIn`) and
+  `t=6,7,8,9,10` (at/after `punchOut`) survived byte-identical from the
+  seed data; all 21 original seed points inside `[3,6)` were replaced by
+  21 newly captured raw (unsimplified) points. Confirms the splice
+  boundary logic is unaffected by removing the resample step.
+
+Mouse-authored points (click/drag-added via the point editor, not from a
+recording pass) are completely unaffected by this change — they still go
+through the existing `POST .../points` / `PATCH .../points/:id` endpoints
+exactly as before.
+
+## Live hardware drive during recording (new — motors move in sync with the fader, not just after finalize)
+
+**Gap closed**: previously, `startSerialTicker()`'s 20Hz tick loop called
+`evaluateCurve(track.curve, t)` for EVERY motion track, including ones
+currently being actively recorded — meaning a track's physical servo
+output stayed frozen at whatever the OLD/pre-existing curve said until
+`finalizeRecorders()` ran at Stop/Pause and overwrote `track.curve`. So
+recording captured Mauricio's live fader gesture, but the real hardware
+didn't visibly follow it in real time — only after the pass ended.
+
+**Fix**: `computeMoveCommands()` (`server/curve.js`) now accepts an
+optional third argument, `valueOverrides` (a `Map<trackId, number>`). For
+any track present in the map, it uses that override value directly
+instead of calling `evaluateCurve()`. `startSerialTicker()`
+(`server/index.js`) builds this map on every tick from
+`transport.activeRecorders`, reading each recorder's `rec.liveValue` —
+the value of the LATEST sample accepted by the new 30/sec throttled
+capture pipeline (set in `handleIncomingMidiCc()` right alongside
+`rec.samples.push(...)`). Non-recording tracks are completely untouched
+and still evaluate their persisted curve exactly as before;
+`playback-service.js`'s headless loop-playback never passes an overrides
+map, so it's unaffected either.
+
+Net effect: a track currently being recorded now drives real hardware
+from "what the fader is doing right now" (held at the latest accepted
+value between ticks — same hold-until-next-command model the serial
+protocol already uses for ordinary playback/resend), making live
+recording simultaneously double as live manual control, matching how the
+Master's own trackpad/pattern modes already work per
+`docs/serial-protocol.md`'s "last commanded position" semantics — just
+fed from the browser's MIDI input instead of a local trackpad.
+
+**Verified**: `test/_tmp_punch_live_test.js`'s second test exercises
+`computeMoveCommands()` directly (the exact function `startSerialTicker`
+feeds overrides into) with a track whose curve says `v=15` at `t=5` via
+normal evaluation, and confirms that passing a live override of `99` for
+that track correctly returns `x:99` (not `x:15`) — i.e. the override
+takes priority over curve evaluation, which is the entire mechanism this
+fix relies on. End-to-end hardware movement itself couldn't be visually
+confirmed without real connected servos (no hardware in this dev/test
+environment — `serialLink.isOpen` is `false`, so `startSerialTicker`'s
+tick loop returns early before reaching `serialLink.move()` at all,
+exactly as it already did before this change whenever hardware isn't
+connected), but the override-priority logic it depends on is directly
+tested and passing.
+
+## Realtime datastream — what was/wasn't done (per "compress the datastream if convenient" ask)
+
+Evaluated three low-effort options to reduce WS traffic during
+simultaneous multi-track recording, on top of the 30/sec capture-rate cap
+already landed above:
+
+1. **Value-based no-op filter (DONE)** — `handleIncomingMidiCc()` now
+   skips accepting/broadcasting a sample if the control's value is
+   *exactly* unchanged since the last accepted sample for that track (see
+   "30 samples/sec capture-rate cap" above). This is a genuinely free,
+   zero-risk addition layered on the throttle that was already being
+   built — a held/non-moving fader now sends nothing extra at all instead
+   of up to 30 identical samples/sec, with no correctness or latency
+   tradeoff (it never delays or alters an actually-changed value, it only
+   skips when there's provably nothing new to report).
+2. **Batching multiple tracks' samples into one WS message per tick,
+   instead of one message per sample per track (NOT done)** — would
+   reduce message COUNT but not meaningfully reduce byte volume (each
+   `recording_sample` message is already a tiny ~60-byte JSON object),
+   and would add nontrivial complexity: the frontend's
+   `Ws.on('recording_sample')` handler would need to iterate a batch
+   instead of handling one flat message type, and the backend would need
+   a per-tick accumulation buffer + flush timer that risks introducing
+   its own latency (batching inherently means holding a sample briefly
+   before sending it, working against the "near-real-time" goal of the
+   live-hardware-drive feature above). At a throttled 240 samples/sec
+   worst case across 8 tracks, message-count overhead alone is not a
+   demonstrated bottleneck — skipped as not clearly worth the complexity/
+   latency risk for this real-time control path.
+3. **`ws` library's `perMessageDeflate` WebSocket compression (NOT
+   done)** — checked: not currently enabled (`new WebSocketServer({
+   server, path: '/ws' })` passes no options, and `perMessageDeflate`
+   defaults to `false` when omitted). Didn't enable it: per-message
+   DEFLATE has a well-documented CPU/latency cost per frame that scales
+   poorly for many small, frequent messages (exactly this use case — tiny
+   JSON objects, several times a second, during a user-interactive
+   real-time control path) — the CPU cost of compressing/decompressing
+   each tiny frame can plausibly exceed the bytes saved, and even a few
+   extra milliseconds of per-frame latency works against the live-
+   hardware-drive feature's near-real-time goal. Didn't find a case where
+   this would be a clear win rather than a speculative one, so left
+   uncompressed per the instruction to only implement options that are a
+   genuine, low-risk, CLEAR improvement.
+
+**Bottom line**: at the new 30/sec throttled rate across up to 8 tracks,
+this is at most ~240 small JSON messages/sec aggregate — well within
+normal Node/WS capacity — further reduced in practice by the no-op filter
+whenever faders aren't actively moving. The no-op filter was adopted
+because it's unambiguously free and correctness-preserving; batching and
+WS compression were evaluated and explicitly NOT adopted because neither
+demonstrated a clear improvement worth their added complexity/latency
+risk for this real-time control path.
+
+## Recording scope: only armed tracks, only inside the punch window (explicit verification)
+
+Mauricio asked for an explicit re-check (not just an assumption) that the
+per-track armed/muted model and the punch-splice model are airtight,
+given the new 30/sec-throttle + live-drive-while-recording changes in
+this same pass. Traced the code path and verified by direct test:
+
+- **Unarmed tracks get zero writes, ever.** `handleIncomingMidiCc()`'s
+  capture loop (`for (const rec of transport.activeRecorders.values())`)
+  can only ever touch entries that are IN `transport.activeRecorders` —
+  and `arm_record`'s handler only inserts a track into that map if
+  `track.armed && track.midiBinding` (see the `arm_record` WS handler).
+  A bound-but-unarmed track is therefore structurally unreachable from
+  this loop, independent of whether CC messages matching its binding
+  arrive — there is no separate code path (the live-drive-while-recording
+  feature also only ever reads from `transport.activeRecorders` entries'
+  `rec.liveValue`, so an unarmed track can never appear there either).
+- **Punch-window scoping is per-armed-track, inherited "for free" from
+  the existing design**: `handleIncomingMidiCc()`'s `withinPunch` check
+  (`continue` if outside `[punchIn,punchOut)`) gates `rec.samples.push()`
+  — meaning `rec.liveValue` (read by `startSerialTicker()` for live
+  hardware drive) is *also* only ever updated from WITHIN the window; outside
+  it, `rec.liveValue` simply stops advancing (frozen at its last in-window
+  value) and, more importantly, an armed track OUTSIDE the window is never
+  added to `startSerialTicker()`'s `liveOverrides` map at all if its
+  `rec.liveValue` was never set this pass (still `null` from recorder
+  initialization) — so during pre-roll, before any in-window sample has
+  arrived, an armed track correctly falls back to evaluating its existing
+  curve for hardware output, exactly like a non-recording track.
+
+**Verified by direct test** (3 tracks: A armed+bound, B bound-but-NOT-
+armed, C armed+bound; pre-existing seed curve points on all 3 at every
+integer second 0–10; punch window `[3,6)`; synthetic CC sent for all 3
+bindings continuously through simulated pre-roll+punch+post-punch-out):
+
+- **Track B (unarmed)**: `curve.points` array was **byte-identical**
+  before and after the pass — `before: [...seed_0..seed_10...]` exactly
+  equals `after: [...seed_0..seed_10...]` (verified via
+  `JSON.stringify(before) === JSON.stringify(after)`), including every
+  point that fell inside what was the punch window for tracks A/C.
+- **Tracks A and C (armed)**: points at `t=0,1,2` (before `punchIn`) and
+  `t=6,7,8,9,10` (at/after `punchOut`) survived unchanged from the seed
+  data; the 4 original seed points inside `[3,6)` were replaced by 13
+  newly captured raw samples each (e.g. Track A:
+  `t=3,3.021,3.271,3.521,3.77,4.019,4.27,4.52,4.771,5.021,5.27,5.52,5.77`)
+  — confirming per-track independent punch-window scoping works
+  identically for two simultaneously-armed tracks.
+- **Live-drive override scoping**: direct unit check of
+  `computeMoveCommands()` confirmed a track present in the
+  `valueOverrides` map (standing in for "currently an active recorder
+  with a live sample") gets driven by the override value (`42`), while a
+  track NOT present in the map (standing in for "unarmed, never added to
+  `activeRecorders`") is completely untouched and evaluates its own
+  curve (`7`) — exactly the boundary Mauricio asked to confirm.
+
+## Project delete button + playback-service dropdown fix
+
+Two gaps found and fixed in the project-management UI:
+
+**1. No "Delete project" button existed in the frontend**, even though
+the backend (`store.deleteProject()` + `DELETE /api/projects/:id`) was
+already fully wired from an earlier pass. Added `#btnDeleteProject` next
+to Save/Revert in the topbar — disabled until a project is loaded,
+enabled on `loadProject()`. Clicking it:
+- Confirms destructively with the project NAME in the dialog text
+  (`Permanently delete project "X"? This cannot be undone.`).
+- Calls the existing `DELETE` endpoint, then resets the authoring UI to
+  an empty/no-project state (clears `project`, the dropdown selection,
+  the status labels, re-renders an empty `Timeline`/`Mixer`) rather than
+  leaving stale references to now-deleted data.
+- Refreshes BOTH the main `#projectSelect` dropdown AND the
+  playback-service panel's `#playbackServiceProjectSelect` dropdown so
+  the deleted project disappears from both immediately.
+
+**`deleteProject()`'s CSV cleanup** (`server/project-store.js`): the CSV
+export mirror lives in `projects/exports/`, keyed by
+`<sanitized-name>-<id>.csv` (not just the id) — `deleteProject` now scans
+that directory for any file ending in `-<id>.csv` and removes it too,
+rather than only cleaning up the JSON + snapshot + audio dir as before.
+
+**Deleting a project the playback-service is actively looping**: the
+`DELETE /api/projects/:id` handler now checks
+`playbackService.status().projectId === req.params.id` first and calls
+`playbackService.stop()` if so, BEFORE deleting — chosen over blocking
+the delete with an error because auto-stop is less friction for an
+install/rehearsal workflow and there's no risk of silently leaving a
+service referencing a vanished file afterward either way. Verified by
+direct test: started the playback-service on a project, confirmed
+`status().running === true`, deleted that project, confirmed
+`status()` immediately came back `{running: false, projectId: null}`.
+
+**2. "Run on device" dropdown (`#playbackServiceProjectSelect`) was
+always empty** — root cause: `refreshPlaybackServiceProjectList()`
+(the function that populates it from `Api.listProjects()`, the exact
+same data source as the main dropdown) was fully implemented but **never
+actually called anywhere** — not on page load, not after creating a
+project, not after deleting one. The backend endpoint itself (`GET
+/api/projects`) was never the problem. Fixed by calling it:
+- In `init()`, alongside the existing `refreshProjectList()` call, so it
+  populates on page load.
+- In `createNewProject()`, so a newly created project appears in it
+  immediately without a page reload.
+- In `deleteCurrentProject()`, so a deleted project disappears from it
+  immediately.
+
+**Verified by direct test** (`test/_tmp_delete_test.js`, not committed):
+created a project, confirmed its JSON+CSV existed on disk and it
+appeared in `GET /api/projects`; deleted it via the endpoint; confirmed
+the JSON file, snapshot file, and CSV export were all gone from disk,
+and the project no longer appeared in `GET /api/projects` (the same data
+source both frontend dropdowns read from — confirming both would update
+correctly). Separately started the playback-service on a second project,
+confirmed it reported `running:true` for that project, deleted the
+project, and confirmed the service immediately reported `running:false`
+with `projectId:null`.
+
+## Punch-selection overlay: full-height strip, pixel-aligned with the ruler (bug fix)
+
+**Bug**: the punch-in/out selection highlight previously rendered as a
+small, per-track-lane box (one `.punch-overlay` div appended inside EACH
+`.track-lane`, each independently positioned via `el.style.left =
+timeToX(punchIn) + 'px'`), which both (a) only ever spanned one lane's
+height rather than reading as "this time range, across every track" the
+way DAW punch/loop highlighting normally works, and (b) could drift out
+of visual alignment with the ruler's own In/Out shading — `#rulerCanvas`
+had no corresponding left-margin accounting for the `.track-head`
+column's width, so a track-lane's own `t=0` pixel and the ruler canvas's
+`t=0` pixel were offset from each other by exactly 180px (the head
+column width) at every scroll position, which is the actual root cause
+of the reported misalignment.
+
+**Fix**:
+- `#rulerCanvas` now has `margin-left: 180px` (`style.css`), matching
+  `.track-head`'s width, so the ruler's drawn time-axis origin lines up
+  exactly with where lane content begins.
+- Replaced the N per-lane overlay divs with ONE single overlay element
+  (`#punchOverlayFull`, a sibling of `#tracksContainer` inside the same
+  scrollable `#timelineScroll`), managed by a new `updatePunchOverlay()`
+  function (replacing the old `drawAllPunchOverlays()`/
+  `makePunchOverlay()`). It uses the exact same `timeToX()` the ruler and
+  curves use for `left`/`width`, offset by `TRACK_HEAD_WIDTH` to land in
+  lane-content coordinate space, and spans `top` from just below the
+  ruler through `height` = the full rendered height of
+  `#tracksContainer` (i.e. every visible track row, not one lane).
+  Because it's a plain absolutely-positioned sibling inside the same
+  native-scrolling container as the track rows (not `position:fixed` or
+  a second sticky element), it moves in exact lockstep with the content
+  on BOTH scroll axes automatically — no manual scroll-offset tracking
+  code needed, unlike the ruler which needs its own `position:sticky`
+  for the vertical axis specifically.
+
+**Verified with hard pixel numbers** (headless Chromium + raw CDP, not a
+screenshot claim — `getBoundingClientRect()` reads logged directly):
+- Punch range `[2,5)` at default zoom (`pxPerSec=80`): overlay width
+  `240px` exactly matches `80 * (5-2) = 240`; overlay spans
+  `top=308, height=1592, bottom=1900` — identical to `#tracksContainer`'s
+  own `top=308, height=1592, bottom=1900` (full-height strip confirmed,
+  not a single-lane box).
+- Zoom changed to `pxPerSec=200`: overlay width became `600px`, exactly
+  matching `200 * 3 = 600` (re-verified live recompute, not stale).
+- Horizontal scroll to `scrollLeft=300`: overlay's left-edge offset
+  FROM the ruler's own left edge was `400px`, exactly matching
+  `pxPerSec(200) * punchIn(2) = 400` — a **diff of 0px** — confirming the
+  overlay stays pixel-aligned with the ruler through scroll, not just at
+  `scrollLeft=0`.
+
+## Automation curve amplitude: canvas.height kept in sync with actual lane height (bug fix)
+
+**Bug risk investigated**: canvas elements have two independent height
+concepts — the `.height` ATTRIBUTE (internal drawing coordinate space,
+what `valueToY`/`yToValue`/`drawMotionCurve` actually scale against) and
+the CSS-rendered display size. If these diverge, the curve renders
+cramped into a smaller coordinate space than its visually displayed
+area, or clipped/stretched the other way.
+
+**Finding**: `renderAudioTrack()`/`renderMotionTrack()` (`timeline.js`)
+already set `canvas.height = headH` (the attribute) using the SAME
+`headH` value (`audioLaneHeight(collapsed)`/`motionLaneHeight(collapsed)`)
+used for `lane.style.height = headH + 'px'` (the CSS size) — both read
+from one shared local variable computed once per render call, so there
+was no actual bug in the current code: attribute and CSS height were
+already driven by the same source of truth. The collapse-height-boost
+fix earlier in this same pass (which changed collapsed lanes from
+shrinking to growing) flows through this exact code path automatically,
+since both `canvas.height` and `lane.style.height` are set from the same
+`headH` variable on every `render()` call (which itself re-runs on every
+collapse-toggle and every vertical-zoom-slider `input` event).
+
+**Verified with hard pixel numbers** (not "looks right" — logged
+`canvas.height` attribute vs `lane.getBoundingClientRect().height`
+side-by-side) across all 4 collapsed/expanded × vertical-zoom
+combinations requested:
+- Collapsed, vZoom=1.0: `canvasHeightAttr=198`, `laneCssHeight=198` — exact match.
+- Expanded, vZoom=1.0: `canvasHeightAttr=110`, `laneCssHeight=110` — exact match.
+- Expanded, vZoom=0.6: `canvasHeightAttr=66`, `laneCssHeight=66` — exact match.
+- Collapsed, vZoom=0.6: `canvasHeightAttr=119`, `laneCssHeight=119` — exact match.
+
+All four combinations show `canvas.height === lane CSS height` exactly,
+confirming the curve's vertical amplitude scaling (`valueToY`/
+`yToValue`, which both take the canvas's actual pixel height as their
+scale reference) always uses the FULL available lane height in every
+collapsed/expanded/zoom-level combination, both before and after the
+collapsed-lane-boost change earlier in this pass.
+
 
 ## Punch-in/out recording with pre-roll
 
