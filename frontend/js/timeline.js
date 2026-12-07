@@ -535,8 +535,32 @@ const Timeline = (() => {
       track.name = e.target.value;
       onChange('motion', track.id, { name: track.name });
     });
-    head.querySelector('[data-field="armed"]').addEventListener('change', (e) => { track.armed = e.target.checked; onChange('motion', track.id, { armed: track.armed }); });
-    head.querySelector('[data-field="muted"]').addEventListener('change', (e) => { track.muted = e.target.checked; onChange('motion', track.id, { muted: track.muted }); });
+    head.querySelector('[data-field="armed"]').addEventListener('change', (e) => {
+      track.armed = e.target.checked;
+      // WS FIRST, synchronously, with zero delay: this is what the
+      // server's recording-decision logic (arm_record, capture-time
+      // gating) actually reads, applied to its in-memory
+      // transport.trackFlags the instant this message is processed —
+      // see server/index.js's 'set_track_flags' handler + README. The
+      // HTTP PATCH below is kept for durable disk persistence only (so
+      // a reload reflects this), NOT gated/awaited before letting the
+      // user proceed to click Record — there is no race to protect
+      // against here any more because the WS path has zero disk
+      // round-trip in it at all.
+      Ws.send({ type: 'set_track_flags', trackId: track.id, armed: track.armed });
+      onChange('motion', track.id, { armed: track.armed });
+    });
+    head.querySelector('[data-field="muted"]').addEventListener('change', (e) => {
+      track.muted = e.target.checked;
+      // Same WS-first pattern as armed above — see that handler's
+      // comment. Mute additionally matters DURING an active recording
+      // pass (gates capture + live serial output), not just at
+      // arm-time, so this is exactly where the in-memory-authority
+      // architecture earns its keep: no stop/restart of the pass
+      // needed for a mid-pass mute toggle to take effect.
+      Ws.send({ type: 'set_track_flags', trackId: track.id, muted: track.muted });
+      onChange('motion', track.id, { muted: track.muted });
+    });
     const colorInput = head.querySelector('[data-field="color"]');
     if (colorInput) colorInput.addEventListener('change', (e) => { track.color = e.target.value; onChange('motion', track.id, { color: track.color }); render(); });
     const minInput = head.querySelector('[data-field="min"]');

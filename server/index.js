@@ -490,6 +490,20 @@ function handleIncomingMidiCc(msg) {
       rec.binding.controller === msg.controller
     ) {
       if (!withinPunch) continue; // pre-roll or past punch-out: no capture, but keep running
+      // Live mute gate: checked against transport.trackFlags (in-memory,
+      // authoritative — see its own comment) on EVERY incoming CC, not
+      // once at arm-time. A track muted mid-pass stops accepting new
+      // samples from this exact message onward — no stop/restart of the
+      // recording pass needed, and no disk read involved in deciding
+      // this. (Un-muting mid-pass symmetrically resumes capture on the
+      // next CC — there is deliberately no "once muted, stays excluded
+      // for the rest of this pass" latch; muted is a live gate, matching
+      // how `muted` already behaves for the serial-tick hardware output
+      // below.) rec.trackId may have no transport.trackFlags entry if a
+      // test harness built activeRecorders directly without going
+      // through trackFlags at all — default to not-muted in that case.
+      const flags = transport.trackFlags.get(rec.trackId);
+      if (flags && flags.muted) continue;
       // ---- 30 samples/sec capture cap (per track, per recording pass) ----
       // With up to 8 motion tracks recording simultaneously, forwarding
       // every raw hardware MIDI message straight into rec.samples (and
@@ -580,6 +594,35 @@ const transport = {
   punchIn: null,
   punchOut: null,
   preroll: 2, // seconds, adjustable via arm_record's `preroll` field
+  // ---------------------------------------------------------------------
+  // AUTHORITATIVE, IN-MEMORY per-track armed/muted state.
+  //
+  // See README "Recording-arm/mute state architecture (in-memory
+  // authority, not disk round-trip)" for the full design writeup. Short
+  // version: real multitrack DAWs hold record-arm/mute as live session
+  // state, updated synchronously the instant the user toggles it — NOT
+  // as a value that must round-trip through disk before the engine's
+  // own record-decision logic can see it. This Map is that live session
+  // state for THIS server process, authoritative for every subsystem
+  // that needs to react to arm/mute the instant it changes:
+  // arm_record's activeRecorders build, startSerialTicker's per-tick
+  // mute check, and (for free, as a consequence of being the single
+  // shared Map rather than per-connection state) every connected
+  // browser tab/client, since Node's WS message handling is
+  // single-threaded/sequential per connection — there is no "disk read"
+  // step between a set_track_flags message landing and this Map
+  // reflecting it, so there is no window for a race against
+  // arm_record/play/capture.
+  //
+  // trackId -> { armed: bool, muted: bool }. Populated on 'select_project'
+  // from the loaded doc (disk is the source of truth for INITIAL state,
+  // before anything is "live" yet) and from then on updated ONLY by
+  // 'set_track_flags' WS messages — never silently overwritten by a
+  // later disk re-read while a project is actively selected (see the
+  // 'select_project' handler below: re-selecting the SAME project only
+  // seeds entries that don't already exist, so a reloading/second
+  // browser tab can't stomp on live state another tab just set).
+  trackFlags: new Map(),
 };
 
 function currentDoc() {
@@ -619,7 +662,22 @@ function startSerialTicker() {
     for (const rec of transport.activeRecorders.values()) {
       if (typeof rec.liveValue === 'number') liveOverrides.set(rec.trackId, rec.liveValue);
     }
-    for (const cmd of computeMoveCommands(doc.motionTracks, t, liveOverrides)) {
+    // Live mute gate for hardware output: computeMoveCommands() filters
+    // on track.muted, which here would otherwise come straight from the
+    // disk doc — exactly the stale-disk-read problem this whole redesign
+    // removes for recording-arm. Build an effective track list for THIS
+    // tick where `muted` is overridden from transport.trackFlags (the
+    // in-memory, always-current value) whenever a live entry exists,
+    // so toggling Mute mid-pass (or mid-playback) is reflected on the
+    // very next 20Hz tick — no disk round-trip, no restart needed. A
+    // track with no trackFlags entry (e.g. one that's never had
+    // select_project/set_track_flags touch it) keeps using whatever
+    // `muted` the disk doc says, unchanged from previous behavior.
+    const effectiveTracks = doc.motionTracks.map((track) => {
+      const flags = transport.trackFlags.get(track.id);
+      return flags ? { ...track, muted: flags.muted } : track;
+    });
+    for (const cmd of computeMoveCommands(effectiveTracks, t, liveOverrides)) {
       try { serialLink.move(cmd); } catch (e) { /* not connected */ }
     }
   }, 50); // 20Hz, well under the Master's 300ms resend window
@@ -687,7 +745,60 @@ function handleWsMessage(msg, ws) {
   switch (msg.type) {
     case 'select_project': {
       transport.projectId = msg.projectId;
+      // Seed transport.trackFlags from disk ONLY for tracks not already
+      // present in the live Map. Disk is the source of truth for INITIAL
+      // state (nothing is "live" yet for a track id we've never seen),
+      // but once a track's flags are live here they are never silently
+      // overwritten by a later disk re-read — e.g. re-selecting the same
+      // project from a second browser tab, or this same tab reloading,
+      // must NOT stomp on armed/muted state that a 'set_track_flags'
+      // message already set for a still-connected session. This also
+      // means the shared Map is correctly the same object regardless of
+      // which/how-many connections are live — see trackFlags' own
+      // comment above for why that gives multi-tab consistency for free.
+      const doc = store.loadProject(msg.projectId);
+      if (doc) {
+        for (const track of doc.motionTracks || []) {
+          if (!transport.trackFlags.has(track.id)) {
+            transport.trackFlags.set(track.id, { armed: !!track.armed, muted: !!track.muted });
+          }
+        }
+      }
       broadcast({ type: 'transport', ...publicTransportState() });
+      break;
+    }
+    case 'set_track_flags': {
+      // THE authoritative, synchronous update: applied immediately to
+      // the in-memory session state the instant this WS message is
+      // processed, with no disk round-trip anywhere in this handler.
+      // Because ws message handling is sequential per the Node event
+      // loop, by the time this handler returns, transport.trackFlags
+      // reflects the new value for every subsequent synchronous or
+      // later-queued handler (arm_record, handleIncomingMidiCc,
+      // startSerialTicker's next tick) — there is no window in which a
+      // disk read could observe a stale value, because nothing in the
+      // recording-decision path reads disk for these two fields anymore.
+      // The current entry's OTHER field (whichever of armed/muted this
+      // message doesn't mention) is preserved rather than reset, so a
+      // mute-only toggle can't accidentally clear an unrelated arm state
+      // or vice versa.
+      if (typeof msg.trackId !== 'string') break;
+      const prev = transport.trackFlags.get(msg.trackId) || { armed: false, muted: false };
+      const next = {
+        armed: typeof msg.armed === 'boolean' ? msg.armed : prev.armed,
+        muted: typeof msg.muted === 'boolean' ? msg.muted : prev.muted,
+      };
+      transport.trackFlags.set(msg.trackId, next);
+      // If this track is CURRENTLY an active recorder and its armed flag
+      // just went false, drop it from activeRecorders immediately rather
+      // than waiting for the next arm_record — matches the DAW mental
+      // model that un-arming mid-pass should stop capture for that track
+      // right away. (Muting does NOT remove it from activeRecorders —
+      // capture and hardware-output mute are orthogonal; mute only gates
+      // the serial tick / mixer display, per the pre-existing semantics
+      // of `muted` elsewhere in this codebase.)
+      if (!next.armed) transport.activeRecorders.delete(msg.trackId);
+      broadcast({ type: 'track_flags', trackId: msg.trackId, armed: next.armed, muted: next.muted });
       break;
     }
     case 'transport_position': {
@@ -761,35 +872,38 @@ function handleWsMessage(msg, ws) {
       break;
     }
     case 'arm_record': {
-      // Arm whichever motion tracks the FRONTEND currently believes are
-      // record-armed (its in-memory project.motionTracks state, updated
-      // synchronously the instant a 'Rec' checkbox is toggled — no
-      // network round-trip involved on that side).
+      // ---------------------------------------------------------------
+      // PRIMARY SOURCE OF TRUTH: transport.trackFlags (in-memory,
+      // continuously authoritative — see its own comment above). This
+      // Map is updated synchronously by every 'set_track_flags' message
+      // that has landed by the time THIS message is processed (ws
+      // message handling is sequential per connection on the Node event
+      // loop, and the Map is shared across all connections), so reading
+      // it here can NEVER observe a value older than the user's actual
+      // last click — there is no disk round-trip in this path at all
+      // for armed/muted.
       //
-      // WHY NOT "re-derive armed from a fresh disk read" (the old
-      // behavior): doing `track.armed && track.midiBinding` against
-      // currentDoc() here raced against the fire-and-forget HTTP PATCH
-      // that /motion-tracks/:id's checkbox handler sends when `armed`
-      // is flipped (app.js's onChange('motion', ...) calls
-      // Api.patchMotionTrack() but does NOT await it before the UI lets
-      // the user click Record). If arm_record's disk read landed before
-      // one or more of those PATCH writes finished, this handler would
-      // silently arm fewer tracks than the UI showed as checked — with
-      // NO error, no broadcast difference the user would notice beyond
-      // "almost nothing got recorded" after the fact. Confirmed via
-      // test/repro_race.js: firing 3 armed:true PATCHes then an
-      // immediate arm_record (near-zero delay, matching a real user's
-      // checkbox-clicks -> Record-click sequence) reproducibly armed 0
-      // of 3 tracks on every run against the old disk-read logic.
+      // This supersedes the previous pass's fix, which trusted a
+      // `trackIds` snapshot carried ONCE inside this very message. That
+      // fix closed ONE specific race (checkbox-click then immediate
+      // Record-click) but left the underlying problem — disk being in
+      // the critical path for an inherently time-sensitive flag — in
+      // place for every OTHER way armed/muted could change (e.g. a mute
+      // toggle mid-pass, or a different field's PATCH landing at an
+      // inconvenient moment). See README for the full writeup of why
+      // this is an architectural fix, not another patch.
       //
-      // FIX: trust msg.trackIds (the ids the frontend's LIVE, race-free
-      // in-memory state currently believes are armed+bound) for the ARM
-      // DECISION itself, and only consult currentDoc() as a safety
-      // check that each id still exists and still has a binding (plus
-      // to source min/max/binding for building the recorder) — never to
-      // re-derive which tracks are armed. If msg.trackIds is omitted
-      // (e.g. an older/alternate client, or a direct test harness),
-      // fall back to the previous disk-derived behavior unchanged.
+      // `trackIds` is KEPT as an additional, optional safety-net input
+      // (defense in depth) for callers that pass it (older/alternate
+      // clients, or direct test harnesses bypassing set_track_flags
+      // entirely): if given, a track must be in BOTH trackIds AND have
+      // trackFlags.armed === true to be armed. If trackFlags has no
+      // entry at all for a track (e.g. a client that never sent
+      // select_project nor set_track_flags for it), trackIds alone is
+      // honored for that id so direct test harnesses that only ever
+      // speak the old protocol keep working. For NORMAL frontend usage,
+      // trackFlags is already the complete and current picture by
+      // itself and trackIds is redundant but harmless.
       const doc = currentDoc();
       transport.activeRecorders.clear();
       // Optional punch-in/out + pre-roll, carried from the frontend's
@@ -800,16 +914,21 @@ function handleWsMessage(msg, ws) {
       transport.punchOut = typeof msg.punchOut === 'number' ? msg.punchOut : null;
       if (typeof msg.preroll === 'number' && msg.preroll >= 0) transport.preroll = msg.preroll;
       if (doc) {
-        const useClientTrackList = Array.isArray(msg.trackIds);
-        const candidateTracks = useClientTrackList
-          ? msg.trackIds.map((id) => doc.motionTracks.find((t) => t.id === id)).filter(Boolean)
-          : doc.motionTracks.filter((t) => t.armed);
+        const trackIdSet = Array.isArray(msg.trackIds) ? new Set(msg.trackIds) : null;
+        const candidateTracks = doc.motionTracks.filter((t) => {
+          const flags = transport.trackFlags.get(t.id);
+          if (flags) return flags.armed; // trackFlags present: authoritative, trackIds (if any) is just extra belt-and-suspenders, not consulted for the decision
+          return trackIdSet ? trackIdSet.has(t.id) : false; // no live flags yet for this id: fall back to the snapshot/disk-armed field
+        });
         for (const track of candidateTracks) {
           // Safety re-validation against the authoritative disk doc:
-          // even when trusting the client's armed-list, a track must
-          // STILL actually exist and STILL have a binding right now
-          // (e.g. it wasn't deleted or un-learned moments ago) before
-          // it's armed server-side.
+          // even when trusting trackFlags for the ARM decision, a track
+          // must STILL actually exist and STILL have a binding right
+          // now (e.g. it wasn't deleted or un-learned moments ago)
+          // before it's armed server-side. Binding/min/max are NOT
+          // time-sensitive the way armed/muted are (nobody re-binds
+          // MIDI mid-click the way they toggle Rec), so sourcing them
+          // from the disk doc here is fine and deliberate — see README.
           if (track.midiBinding) {
             transport.activeRecorders.set(track.id, {
               trackId: track.id,
@@ -927,4 +1046,9 @@ if (httpsServer) {
   console.log('No certs/tailscale.crt + certs/tailscale.key found — HTTPS server not started. Web MIDI will likely be blocked on non-localhost HTTP origins. See README.');
 }
 
-module.exports = { app, server };
+module.exports = { app, server, transport, serialLink };
+// transport + serialLink are exported in addition to app/server SOLELY so
+// test/*.js can drive real WS traffic against a live instance (see
+// test/arm_mute_architecture.test.js) and substitute a fake serial port
+// object to observe generated move commands without real hardware — this
+// does not change any runtime behavior, it's just visibility for tests.

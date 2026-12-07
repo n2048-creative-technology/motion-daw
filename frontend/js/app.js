@@ -664,6 +664,23 @@
     el('btnPlaybackServiceStop').addEventListener('click', stopPlaybackService);
 
     Ws.on('transport', (msg) => { transportState = msg; });
+    // Another connected client (or this one, echoed back) changed a
+    // track's armed/muted flag via set_track_flags. Reflect it into
+    // THIS client's local project.motionTracks + re-render so two open
+    // tabs on the same project never show divergent Rec/Mute checkbox
+    // state — see README "Multiple browser tabs" verification. The
+    // server's transport.trackFlags is the single shared source this
+    // broadcast mirrors; this handler just keeps each browser's local
+    // copy in sync with it, it does not participate in the arm decision
+    // itself (that's entirely server-side).
+    Ws.on('track_flags', (msg) => {
+      if (!project) return;
+      const track = project.motionTracks.find((t) => t.id === msg.trackId);
+      if (!track) return;
+      track.armed = msg.armed;
+      track.muted = msg.muted;
+      Timeline.render();
+    });
     Ws.on('midi_learned', (msg) => {
       if (!project || msg.projectId !== project.id) return;
       const track = project.motionTracks.find((t) => t.id === msg.trackId);

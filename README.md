@@ -1369,6 +1369,169 @@ none of this has been tested on real Pi hardware in this pass):
   unit or similar would be the natural next step for "the installation
   controller runs on boot," out of scope here.
 
+## Recording-arm/mute state architecture (in-memory authority, not disk round-trip)
+
+**This supersedes the previous pass's `trackIds`-snapshot fix.** That fix
+(documented in the old `arm_record` handler, see git history) closed ONE
+specific race — a Rec checkbox toggled then Record clicked immediately,
+racing the fire-and-forget `PATCH` — by having the frontend carry a
+snapshot of its believed-armed track ids ONCE inside the `arm_record`
+message itself. It worked for that one scenario, but the underlying
+architectural problem remained: **disk persistence was still in the
+critical path** for every OTHER way `armed`/`muted` could matter —
+re-validating bindings against a fresh disk read inside `arm_record`,
+and (not fixed at all before this pass) a mute toggle *during* an
+active recording pass, which had no synchronization against the live
+recording loop whatsoever.
+
+### The mental model this applies
+
+A real multitrack DAW does not treat record-arm/mute as a value that
+must round-trip through a database/file before the engine's own
+record-decision logic can see it. It's a toggle in the live session's
+**in-memory** state, updated synchronously the instant the user flips
+it — zero async gap between "user clicks the arm switch" and "the
+engine's record-start logic sees the new value." The global transport
+reads CURRENT arm flags from that same in-memory state atomically when
+record starts, never by re-fetching persisted state that might lag
+behind a pending write.
+
+### What changed
+
+The server's `transport` object (already the single authoritative
+transport/position state) is now **also** the single authoritative
+holder of per-track armed/muted state for recording purposes:
+
+- **`transport.trackFlags`** (`server/index.js`): `Map<trackId, {armed,
+  muted}>`. This is the ONE place the engine consults for these two
+  fields. It is updated **synchronously, with zero disk round-trip**,
+  by a new WebSocket message:
+  ```
+  { type: 'set_track_flags', trackId, armed?: bool, muted?: bool }
+  ```
+  Because `ws` message handling is sequential per the Node event loop
+  and `transport.trackFlags` is one shared `Map` object (not
+  per-connection state), there is no possible window in which
+  `arm_record`/`play`/`handleIncomingMidiCc`/the serial ticker can
+  observe a value older than the user's actual last click — the disk
+  read step that used to sit between "user toggles checkbox" and
+  "server decides what's armed" has been removed from this path
+  entirely, not just raced-around for one call site.
+- **Frontend** (`frontend/js/timeline.js`'s Rec/Mute checkbox handlers):
+  sends `set_track_flags` over the WS connection FIRST, synchronously,
+  not gated on anything — then (unchanged) also calls
+  `Api.patchMotionTrack()` for durable disk persistence, so a page
+  reload still reflects the right state. The HTTP PATCH is no longer on
+  the critical path for anything the recording engine does; it exists
+  purely so the JSON file on disk matches what's live, for next load.
+  Every OTHER motion-track field (name, color, min/max, binding, etc.)
+  is untouched — still PATCH-only — since those fields' *timing*
+  relative to record start/stop was never the problem; only `armed`
+  and `muted` are time-sensitive in this way.
+- **`arm_record`** builds `transport.activeRecorders` by reading
+  `transport.trackFlags` (in-memory, always current) for the arm
+  decision, joined with the track's binding/min/max sourced from the
+  loaded doc (those fields change rarely — nobody re-binds a MIDI
+  control mid-click the way they toggle Rec — so reading them from disk
+  is fine and not part of this redesign's scope). The previous pass's
+  `trackIds` snapshot field is **kept, not removed**, but demoted to an
+  optional defense-in-depth fallback: if a track has no live
+  `trackFlags` entry at all (e.g. a raw test harness that never sent
+  `select_project`/`set_track_flags`), `trackIds` membership is still
+  honored for that id. For the actual frontend, `trackFlags` is already
+  the complete, current picture and `trackIds` is redundant-but-harmless.
+- **Capture-time gating** (`handleIncomingMidiCc`): unchanged in
+  mechanism — still gates on `transport.activeRecorders` — but that map
+  is now correctly built per the above, AND a NEW live check reads
+  `transport.trackFlags.get(rec.trackId).muted` on every single
+  incoming CC, so muting a track mid-recording-pass stops capture from
+  that exact message onward, with no stop/restart of the pass required.
+  Un-muting resumes capture symmetrically — this is a live gate, not a
+  one-way latch.
+- **Live hardware output** (`startSerialTicker`'s 20Hz tick): same
+  live-gate treatment — on every tick, the ticker builds its
+  move-command input from the project's tracks with `muted` overridden
+  from `transport.trackFlags` wherever a live entry exists, so a
+  mid-playback/mid-recording mute toggle silences that track's servo
+  output on the very next tick (≤50ms), not after a restart.
+- **Initial seeding**: on `select_project`, `transport.trackFlags` is
+  seeded from the loaded doc's `armed`/`muted` fields — but ONLY for
+  track ids that don't already have a live entry. Disk is the source
+  of truth for state nothing has made "live" yet; once a track's flags
+  are live (any `set_track_flags` has touched them), they are never
+  silently overwritten by a later disk re-read, e.g. a second browser
+  tab re-selecting the same project, or this same tab reloading, cannot
+  stomp on in-flight live state.
+- **Punch-region re-evaluation**: audited, not re-derived — `t`,
+  `punchActive`, and `withinPunch` in `handleIncomingMidiCc`
+  (`server/index.js`, inside the function body, computed from
+  `transport.position`/`transport.playStartedAtMs`/`transport.punchIn`/
+  `transport.punchOut`) are local `const`s recomputed from scratch on
+  **every single call** to `handleIncomingMidiCc` — i.e. per incoming
+  CC message — never cached across calls or captured once at
+  pass-start. This was already correct before this pass; confirmed by
+  direct code inspection (no caching found) AND by the dedicated
+  sample-exact punch-boundary test in the Verification section below.
+- **Multi-tab consistency**: `transport.trackFlags` is one object
+  shared by the whole server process, not scoped to a WS connection —
+  so `set_track_flags` from ANY connected client updates state that
+  EVERY connected client's subsequent `arm_record` (or anything else)
+  sees. The server also broadcasts a `{type:'track_flags', trackId,
+  armed, muted}` message on every change so other connected browser
+  tabs mirror the new Rec/Mute checkbox state into their own local
+  `project.motionTracks` without a reload (`frontend/js/app.js`'s
+  `Ws.on('track_flags', ...)`).
+
+### Verified (see test/arm_mute_architecture.test.js — run standalone against a throwaway port, never the production instance)
+
+Run with: `PORT=7899 node test/arm_mute_architecture.test.js` (drives the
+server over real WebSocket connections, substitutes a fake serial port
+object so generated move-commands can be inspected without hardware).
+All 8 of the following passed:
+
+1. **H1 regen, raised bar**: `set_track_flags(armed:true)` immediately
+   (zero delay, no `await` gap) followed by `arm_record`, run **20
+   times** in a tight loop (previous pass's fix was only tested 5
+   times) — armed correctly on every single iteration.
+2. **H3 regen**: two back-to-back full recording passes on the same
+   track — the second pass's saved points contain NONE of the first
+   pass's sample values (no bleed across passes).
+3. **Punch-window exact scoping**: within ONE uninterrupted recording
+   pass, CC sent before `punchIn` is rejected, CC sent inside
+   `[punchIn, punchOut)` is accepted, CC sent at/after `punchOut` is
+   rejected — exact to the sample, not just "approximately right
+   because the window aligned with pass boundaries."
+4. **Unarmed tracks get zero writes**: with one track armed and another
+   explicitly unarmed (even though BOTH ids are present in the
+   defense-in-depth `trackIds` list), the unarmed track receives
+   `curve.points.length === 0` after a pass that fed it CC data.
+5. **Mid-pass mute → immediate serial-tick silence**: a track actively
+   driving hardware output via its live recorded value stops receiving
+   ANY move command on the node it targets within one tick after
+   `set_track_flags(muted:true)` — no stop/restart of the pass.
+6. **Mid-pass mute → immediate capture gate, not a latch**: a CC value
+   sent while muted is rejected; a CC value sent after un-muting (same
+   pass, no restart) is captured — proving mute is a live per-sample
+   gate, not a one-way "excluded for the rest of this pass" latch.
+7. **Two concurrent WS connections, shared state**: `set_track_flags`
+   from connection 1 is observed via broadcast by connection 2 promptly,
+   and `arm_record` sent from connection 2 correctly arms based on the
+   flag connection 1 set — proving the state is shared across
+   connections, not per-connection.
+8. **Realistic end-to-end workflow**: 3 tracks armed via
+   `set_track_flags` with human-click-ish delays (90–150ms) between
+   each, `arm_record`, `play`, ~1.5s of synthetic CC streamed across all
+   3 controllers at ~125/sec (above the 30/sec cap, exercising the
+   throttle), `stop` — all 3 tracks captured a meaningful point count.
+
+Also re-ran the full pre-existing `test/protocol.test.js` suite (16
+assertions, all pass, unaffected by this change) and manually verified
+via direct `project-store` calls that mouse-point editing persistence,
+snapshot/revert, and CSV export are all unaffected (none of those paths
+touch `transport.trackFlags` or go through the WS handler at all).
+`playback-service.js` is architecturally isolated from `transport`
+entirely (per its own header comment) and was not touched.
+
 ## Directory layout
 
 ```
