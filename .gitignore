@@ -1,0 +1,9 @@
+node_modules/
+projects/data/*.json
+projects/audio/*/
+!projects/data/.gitkeep
+!projects/audio/.gitkeep
+certs/*.key
+certs/*.crt
+*.log
+.DS_Store

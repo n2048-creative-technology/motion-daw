@@ -1,0 +1,28 @@
+{
+  "name": "servo-web-daw",
+  "version": "0.1.0",
+  "description": "Browser-based multitrack DAW GUI for choreographing servo motion automation synced to multichannel audio, driving ESP32 Master/Node hardware over the serial-protocol.md line-JSON protocol. Built for Olga Micinska's residency project.",
+  "private": true,
+  "type": "commonjs",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node server/index.js",
+    "test:protocol": "node test/protocol.test.js",
+    "test:project": "node test/project-roundtrip.test.js",
+    "test:midi": "node test/midi-detect.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "ws": "^8.18.0",
+    "serialport": "^12.0.0",
+    "multer": "^1.4.5-lts.1",
+    "uuid": "^9.0.1"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "allowScripts": {
+    "@serialport/bindings-cpp@12.0.1": true
+  }
+}

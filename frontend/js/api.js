@@ -1,0 +1,76 @@
+// REST API client for the Servo Web DAW backend.
+const Api = {
+  async _json(url, opts) {
+    const res = await fetch(url, opts);
+    const text = await res.text();
+    let data;
+    try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { raw: text }; }
+    if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+    return data;
+  },
+
+  listProjects() { return this._json('/api/projects'); },
+  createProject(name) {
+    return this._json('/api/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+  },
+  getProject(id) { return this._json(`/api/projects/${id}`); },
+  saveProject(doc) {
+    return this._json(`/api/projects/${doc.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(doc) });
+  },
+  deleteProject(id) { return this._json(`/api/projects/${id}`, { method: 'DELETE' }); },
+
+  addAudioTrack(projectId, { name, color, file }) {
+    const fd = new FormData();
+    if (name) fd.append('name', name);
+    if (color) fd.append('color', color);
+    if (file) fd.append('file', file);
+    return this._json(`/api/projects/${projectId}/audio-tracks`, { method: 'POST', body: fd });
+  },
+  replaceAudioTrackFile(projectId, trackId, file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/replace`, { method: 'POST', body: fd });
+  },
+  patchAudioTrack(projectId, trackId, patch) {
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+  },
+  addAudioMarker(projectId, trackId, time, label) {
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
+  },
+
+  addMotionTrack(projectId, body) {
+    return this._json(`/api/projects/${projectId}/motion-tracks`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+  },
+  patchMotionTrack(projectId, trackId, patch) {
+    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+  },
+  deleteMotionTrack(projectId, trackId) {
+    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}`, { method: 'DELETE' });
+  },
+  addMotionMarker(projectId, trackId, time, label) {
+    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
+  },
+
+  addPoint(projectId, trackId, point) {
+    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}/points`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(point) });
+  },
+  patchPoint(projectId, trackId, pointId, patch) {
+    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}/points/${pointId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+  },
+  deletePoint(projectId, trackId, pointId) {
+    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}/points/${pointId}`, { method: 'DELETE' });
+  },
+  putCurve(projectId, trackId, curve) {
+    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}/curve`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(curve) });
+  },
+
+  listSerialPorts() { return this._json('/api/serial/ports'); },
+  serialConnect(path) { return this._json('/api/serial/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) }); },
+  serialDisconnect() { return this._json('/api/serial/disconnect', { method: 'POST' }); },
+  serialStatus() { return this._json('/api/serial/status'); },
+
+  midiLearnArm(projectId, trackId) {
+    return this._json('/api/midi/learn/arm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId, trackId }) });
+  },
+  midiLearnCancel() { return this._json('/api/midi/learn/cancel', { method: 'POST' }); },
+};
