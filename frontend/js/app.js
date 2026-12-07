@@ -640,6 +640,16 @@
         e.preventDefault();
         Timeline.fitAll();
         break;
+      case 'Z':
+        // Shift+Z specifically (plain 'z' is left free for now / future use);
+        // zoom/scroll to fit the current point selection, same discipline as
+        // '\\' for fitAll() above — no-op (handled inside zoomSelected) if
+        // nothing is selected.
+        if (e.shiftKey) {
+          e.preventDefault();
+          Timeline.zoomSelected();
+        }
+        break;
       case 'i':
       case 'I':
         e.preventDefault();
@@ -691,6 +701,8 @@
       btn.disabled = count === 0;
       btn.textContent = count > 0 ? `Delete selected (${count})` : 'Delete selected';
     }
+    const zoomBtn = el('btnZoomSelected');
+    if (zoomBtn) zoomBtn.disabled = count === 0;
   }
 
   function deleteSelectedPoints() {
@@ -956,6 +968,7 @@
     el('btnSelectAllPoints').addEventListener('click', () => Timeline.selectAll());
     el('btnClearSelection').addEventListener('click', () => Timeline.clearSelection());
     el('btnDeleteSelected').addEventListener('click', deleteSelectedPoints);
+    el('btnZoomSelected').addEventListener('click', () => Timeline.zoomSelected());
     // Touch-only "multi-select" toggle: iPads have no Shift/Ctrl key to
     // hold while tapping a second point to ADD it to the current
     // selection, so this on-screen button is the touch equivalent —

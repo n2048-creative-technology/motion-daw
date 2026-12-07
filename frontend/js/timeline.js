@@ -576,6 +576,92 @@ const Timeline = (() => {
     render();
   }
 
+  // ---- Zoom to selected points ----
+  // Same mental model as fitAll() above, but scoped to the current point
+  // SELECTION instead of the whole project: horizontal zoom fits the
+  // selected points' time span (with a little padding so edge points
+  // aren't flush against the viewport edge), and vertical zoom/scroll
+  // brings the tracks that actually HAVE a selected point into view.
+  // Live-computed at click time against current selection/viewport —
+  // never cached, same discipline as fitAll().
+  function zoomSelected() {
+    const scrollEl = document.getElementById('timelineScroll');
+    if (!scrollEl || !project) return;
+    const selected = getSelectedPoints();
+    if (selected.length === 0) return; // nothing to zoom to — caller (app.js) should disable the button in this case
+
+    // ---- resolve selected point ids to their actual {t, trackId} data ----
+    let minT = Infinity, maxT = -Infinity;
+    const selectedTrackIds = new Set();
+    for (const { trackId, pointId } of selected) {
+      const track = project.motionTracks.find((t) => t.id === trackId);
+      if (!track) continue;
+      const point = (track.curve.points || []).find((p) => p.id === pointId);
+      if (!point) continue;
+      selectedTrackIds.add(trackId);
+      minT = Math.min(minT, point.t);
+      maxT = Math.max(maxT, point.t);
+    }
+    if (!isFinite(minT)) return; // selection existed but none of its points could be resolved (stale ids) — nothing sane to zoom to
+
+    const viewportW = scrollEl.clientWidth;
+    const viewportH = scrollEl.clientHeight;
+    const rulerH = rulerCanvas() ? (rulerCanvas().height || 28) : 28;
+    const laneViewportW = Math.max(50, viewportW - TRACK_HEAD_WIDTH);
+
+    // ---- horizontal: fit the selection's time span, with padding ----
+    // A single selected point (minT === maxT) has zero span — pad it out
+    // to a small fixed window around that instant rather than computing
+    // an infinite/undefined zoom level.
+    const rawSpan = maxT - minT;
+    const PADDING_FRACTION = 0.1; // 10% of the span on each side, so edge points aren't flush against the viewport edge
+    const MIN_WINDOW_SEC = 2; // floor for a single-point or near-zero-span selection
+    const paddedSpan = Math.max(MIN_WINDOW_SEC, rawSpan * (1 + PADDING_FRACTION * 2));
+    const windowStart = Math.max(0, minT - (paddedSpan - rawSpan) / 2);
+
+    const neededPxPerSec = laneViewportW / paddedSpan;
+    pxPerSec = Math.max(PX_PER_SEC_MIN, Math.min(PX_PER_SEC_MAX, neededPxPerSec));
+    const zoomRangeEl = document.getElementById('zoomRange');
+    if (zoomRangeEl) zoomRangeEl.value = pxPerSec;
+
+    // ---- vertical: fit just the tracks that actually have a selected point ----
+    // (not every track in the project — that's what fitAll() is for).
+    // Same binary-search approach as fitAll(), scoped to selectedTrackIds.
+    const laneViewportH = Math.max(10, viewportH - rulerH);
+    const relevantMotionTracks = (project.motionTracks || []).filter((t) => selectedTrackIds.has(t.id));
+    if (relevantMotionTracks.length > 0) {
+      function totalHeightAtZoom(z) {
+        let sum = 0;
+        for (const t of relevantMotionTracks) sum += motionLaneHeight(isCollapsed(t.id), z);
+        return sum;
+      }
+      let lo = VZOOM_MIN, hi = VZOOM_MAX;
+      if (totalHeightAtZoom(hi) <= laneViewportH) {
+        vZoomFactor = hi;
+      } else if (totalHeightAtZoom(lo) > laneViewportH) {
+        vZoomFactor = lo;
+      } else {
+        for (let i = 0; i < 24; i++) {
+          const mid = (lo + hi) / 2;
+          if (totalHeightAtZoom(mid) <= laneViewportH) lo = mid; else hi = mid;
+        }
+        vZoomFactor = lo;
+      }
+      const vZoomRangeEl = document.getElementById('vZoomRange');
+      if (vZoomRangeEl) vZoomRangeEl.value = vZoomFactor;
+    }
+
+    render();
+
+    // ---- scroll so the selection's time window AND the first relevant track are actually visible ----
+    // render() rebuilds all track rows, so this must run after it.
+    scrollEl.scrollLeft = Math.max(0, timeToX(windowStart));
+    if (relevantMotionTracks.length > 0) {
+      const firstRow = container().querySelector(`.track-row[data-track-id="${relevantMotionTracks[0].id}"]`);
+      if (firstRow) scrollEl.scrollTop = Math.max(0, firstRow.offsetTop - 4);
+    }
+  }
+
   function render() {
     if (!project) { container().innerHTML = ''; return; }
     const totalWidth = Math.max(800, timeToX(durationSec) + 200);
@@ -1245,6 +1331,7 @@ const Timeline = (() => {
   return {
     init, setProject, setDuration, setPlayhead, render, drawMotionCurve,
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
+    zoomSelected,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
     isTouchMultiSelect, setTouchMultiSelect,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),

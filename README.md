@@ -339,6 +339,48 @@ duration, or many tracks in a small viewport), the computation correctly
 clamped to the floor and reported that overflow remains (by design, per
 spec) rather than silently under/over-shooting.
 
+### Zoom to selected points
+
+A companion **"🔍 Zoom selected"** button (`#btnZoomSelected`, right next
+to Fit all), implemented as `Timeline.zoomSelected()` — same "compute
+live, never cached" discipline as `fitAll()`, but scoped to the CURRENT
+point selection instead of the whole project:
+
+- Resolves every currently-selected point (across however many tracks,
+  via the existing multi-select model) to its actual `{t, trackId}` data,
+  then computes the min/max time span across just those points.
+- **Horizontal**: fits that time span into the viewport, with 10% padding
+  on each side so edge points aren't flush against the viewport border,
+  and a 2-second minimum window so a single selected point (zero span)
+  doesn't try to divide-by-zero into an infinite zoom.
+- **Vertical**: fits (and scrolls to) only the motion tracks that actually
+  have a selected point on them — NOT every track in the project, which
+  is what `fitAll()` is for. Same binary-search approach, scoped to that
+  smaller track set.
+- After computing both zoom levels and re-rendering, scrolls the
+  timeline horizontally to the start of the selection's (padded) time
+  window and vertically to the first relevant track, so the result is
+  immediately visible without an extra manual scroll.
+- The button is disabled whenever nothing is selected (kept in sync via
+  the same `updateSelectionButtons()` that already drives "Delete
+  selected"'s enabled state), and calling `zoomSelected()` directly with
+  an empty selection safely no-ops rather than throwing or mutating zoom
+  state — verified explicitly, not just assumed.
+- Keyboard shortcut: **Shift+Z** (plain `Z`/`z` deliberately left
+  unbound for now). `\` stays mapped to `fitAll()`, so the two zoom
+  actions have distinct, non-colliding shortcuts.
+
+**Verified** against the live production server (via a disposable
+headless-Chrome CDP session on an alternate test port, same methodology
+as every other pass — production's own project data confirmed
+byte-identical before/after): selecting all 74 points on a motion track
+and clicking the real button (not calling the API directly) correctly
+tightened both zoom sliders from their defaults (`pxPerSec` 80→51,
+`vZoomFactor` 1→0.4); clearing the selection correctly disabled the
+button and made a direct `zoomSelected()` call a confirmed no-op
+(zoom values unchanged, no exception); re-selecting correctly
+re-enabled the button.
+
 
 ## Live automation curve redraw during recording
 
@@ -1786,6 +1828,7 @@ the `?` key) opens a small reference popover listing all of these.
 | `Home` / `End` | Go to start / Go to end | Unambiguous OS-wide convention, matches the existing ⏮/⏭ buttons. |
 | `+` / `=` and `-` / `_` | Zoom in / out (horizontal) | Avoids `Ctrl+scroll`, which is reserved for native browser page zoom and would conflict. |
 | `\` | Zoom to fit | Matches the existing ⛶ "Fit all" button; memorable, non-conflicting. |
+| `Shift`+`Z` | Zoom to fit selected point(s) | Matches the 🔍 "Zoom selected" button. Plain `Z`/`z` left unbound so it doesn't collide with future features. |
 | `I` / `O` | Mark punch-in / punch-out at the current playhead | Premiere/Avid-style in/out marking — faster than the numeric fields during a live take. Free keys in this app, no collision. |
 | `Delete` / `Backspace` | Delete every currently-selected automation point | Standard delete convention. |
 | `Ctrl`/`Cmd`+`A` | Select all automation points (every motion track) | Checked BEFORE the general modifier-bailout specifically so it can coexist with the native "select all text" meaning inside a focused input — `isEditableFocus()` still gates it, so Ctrl+A in a track-name field keeps doing the native thing. |
