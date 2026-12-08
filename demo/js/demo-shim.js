@@ -22,6 +22,7 @@
   try { localStorage.setItem('webdaw.lastOpenProjectId', 'demo-project-001'); } catch (e) { /* ignore */ }
 
   let DEMO_PROJECT = null; // lazily cloned from the baked-in JSON on first load
+  let activeFakeSocket = null; // the one live FakeWebSocket instance, for the binding-backfill PATCH hook below
 
   async function loadBakedProject() {
     if (DEMO_PROJECT) return DEMO_PROJECT;
@@ -127,6 +128,16 @@
       if (motionTrackMatch && method === 'PATCH') {
         const track = findMotionTrack(doc, motionTrackMatch[1]);
         Object.assign(track, body);
+        // Back-fill an already-active recorder's binding the MOMENT it's
+        // assigned (mirrors the real server's own PATCH-time back-fill —
+        // see server/index.js's comment on this) — otherwise a track
+        // armed BEFORE its very first fader drag (which is when a
+        // binding gets created at all, see mixer.js's ensureBinding())
+        // would silently capture nothing for the rest of that pass.
+        if (body.midiBinding && activeFakeSocket) {
+          const rec = activeFakeSocket._transport.activeRecorders.get(track.id);
+          if (rec) rec.binding = body.midiBinding;
+        }
         return jsonResponse(track);
       }
       if (motionTrackMatch && method === 'DELETE') {
@@ -173,6 +184,28 @@
         track.clips = track.clips.filter((c) => c.id !== clipMatch[2]);
         return jsonResponse({ ok: true });
       }
+      // "An option to ... duplicate it" -- the demo has no server to
+      // copy an audio FILE, but it doesn't need one: duplicating just
+      // reuses the SAME fileName (the placeholder tone itself is
+      // identical either way, and AudioEngine.loadClip() re-fetches
+      // that same static file for the new clip id, exactly like a real
+      // second file would behave from the browser's point of view).
+      const clipDuplicateMatch = path.match(/^\/api\/projects\/[^/]+\/audio-tracks\/([^/]+)\/clips\/([^/]+)\/duplicate$/);
+      if (clipDuplicateMatch && method === 'POST') {
+        const srcTrack = findAudioTrack(doc, clipDuplicateMatch[1]);
+        const srcClip = srcTrack.clips.find((c) => c.id === clipDuplicateMatch[2]);
+        if (!srcClip) return jsonResponse({ error: 'clip not found' }, 404);
+        const destTrackId = body.trackId || clipDuplicateMatch[1];
+        const destTrack = findAudioTrack(doc, destTrackId);
+        const newClip = {
+          id: 'demo_clip_' + Math.random().toString(36).slice(2),
+          fileName: srcClip.fileName,
+          filePath: srcClip.filePath,
+          startTime: typeof body.startTime === 'number' ? body.startTime : srcClip.startTime,
+        };
+        destTrack.clips.push(newClip);
+        return jsonResponse(newClip);
+      }
       if (path.match(/\/audio-tracks(\/[^/]+\/clips)?$/) && method === 'POST') {
         return jsonResponse({ error: 'Adding new audio files isn\'t available in this static demo (no server to store them). Try the real app — see the README for how to run it locally.' }, 400);
       }
@@ -206,4 +239,221 @@
       return jsonResponse({ error: e.message }, 400);
     }
   };
+
+  // -------------------------------------------------------------------
+  // FAKE WEBSOCKET SERVER -- ws.js opens a real `new WebSocket(...)`,
+  // which has nothing to connect to here and just fails/retries forever
+  // (harmless, but means transport sync, MIDI-CC recording capture, and
+  // clip duplication's sibling feature -- live point recording -- never
+  // actually ran in the demo). This replaces the WebSocket constructor
+  // with a fake that never touches the network and instead runs a
+  // trimmed port of server/index.js's own transport + recording state
+  // machine (arm/play/pause/stop, 30/sec-equivalent capture, tape-style
+  // splice-on-finalize) entirely in this tab, replying on the same
+  // event-listener interface ws.js already expects. Everything else
+  // (serial output, multi-tab sync, the headless playback service) is
+  // correctly absent, same as the real server minus hardware.
+  // -------------------------------------------------------------------
+  function evaluateCurve(curve, t) {
+    const pts = (curve.points || []).slice().sort((a, b) => a.t - b.t);
+    if (pts.length === 0) return null;
+    if (t <= pts[0].t) return pts[0].v;
+    if (t >= pts[pts.length - 1].t) return pts[pts.length - 1].v;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      if (t >= a.t && t <= b.t) {
+        const span = b.t - a.t;
+        const frac = span === 0 ? 0 : (t - a.t) / span;
+        const interp = a.interp || curve.defaultInterp || 'linear';
+        if (interp === 'step') return a.v;
+        if (interp === 'ease') { const e = 0.5 - 0.5 * Math.cos(Math.PI * frac); return a.v + (b.v - a.v) * e; }
+        return a.v + (b.v - a.v) * frac;
+      }
+    }
+    return pts[pts.length - 1].v;
+  }
+  function splicePoints(existing, fresh, punchIn, actualEnd) {
+    const before = (existing || []).filter((p) => p.t < punchIn);
+    const after = (existing || []).filter((p) => p.t >= actualEnd);
+    return [...before, ...fresh, ...after].sort((a, b) => a.t - b.t);
+  }
+
+  class FakeWebSocket {
+    constructor() {
+      this._listeners = { open: [], close: [], message: [] };
+      this.readyState = 1; // OPEN, immediately -- no real handshake needed
+      this._transport = { state: 'stopped', position: 0, playStartedAtMs: null, punchIn: null, punchOut: null, preroll: 2, activeRecorders: new Map(), trackFlags: new Map() };
+      this._lastKnownMidi = new Map();
+      activeFakeSocket = this; // see the PATCH-time binding-backfill hook above
+      // Fire 'open' on the next microtask, matching real WebSocket's
+      // async-even-when-instant connection semantics (ws.js's connect()
+      // wires its 'open'/'message' listeners right after constructing,
+      // synchronously -- firing truly synchronously here would run
+      // before those listeners exist).
+      Promise.resolve().then(() => this._emit('open'));
+    }
+    addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
+    _emit(type, detail) { (this._listeners[type] || []).forEach((fn) => fn(detail)); }
+    _send(obj) { this._emit('message', { data: JSON.stringify(obj) }); } // server -> client
+    send(data) { // client -> server (ws.js's Ws.send())
+      let msg; try { msg = JSON.parse(data); } catch (e) { return; }
+      this._handle(msg);
+    }
+    _doc() { return DEMO_PROJECT; }
+    _publicTransportState() {
+      const t = this._transport;
+      return { projectId: t.projectId, state: t.state, position: t.position, recordingTracks: [...t.activeRecorders.keys()], punchIn: t.punchIn, punchOut: t.punchOut, preroll: t.preroll };
+    }
+    _bindingKey(b) { return b ? `${b.device}||${b.channel}||${b.controller}` : ''; }
+    _finalizeRecorders() {
+      const t = this._transport;
+      if (t.activeRecorders.size === 0) return;
+      const doc = this._doc();
+      const punchActive = t.punchIn !== null && t.punchOut !== null;
+      if (doc) {
+        for (const rec of t.activeRecorders.values()) {
+          if (rec.samples.length === 0) continue;
+          const points = rec.samples.map((s, i) => ({ id: `demo_rp_${i}_${Math.round(s.t * 1000)}`, t: s.t, v: s.v, interp: 'linear' }));
+          const lastSampleT = rec.samples[rec.samples.length - 1].t;
+          const actualEnd = punchActive ? Math.min(Math.max(lastSampleT, rec.windowStart), t.punchOut) : lastSampleT;
+          const track = doc.motionTracks.find((tr) => tr.id === rec.trackId);
+          if (track) track.curve.points = splicePoints(track.curve.points, points, rec.windowStart, actualEnd);
+        }
+        this._send({ type: 'recording_finalized', projectId: doc.id });
+      }
+      t.activeRecorders.clear();
+      t.punchIn = null;
+      t.punchOut = null;
+    }
+    _handle(msg) {
+      const t = this._transport;
+      switch (msg.type) {
+        case 'select_project': {
+          t.projectId = msg.projectId;
+          const doc = this._doc();
+          if (doc) for (const track of doc.motionTracks || []) {
+            if (!t.trackFlags.has(track.id)) t.trackFlags.set(track.id, { armed: !!track.armed, muted: !!track.muted });
+          }
+          this._send({ type: 'transport', ...this._publicTransportState() });
+          break;
+        }
+        case 'set_track_flags': {
+          if (typeof msg.trackId !== 'string') break;
+          const prev = t.trackFlags.get(msg.trackId) || { armed: false, muted: false };
+          const next = { armed: typeof msg.armed === 'boolean' ? msg.armed : prev.armed, muted: typeof msg.muted === 'boolean' ? msg.muted : prev.muted };
+          t.trackFlags.set(msg.trackId, next);
+          if (!next.armed) t.activeRecorders.delete(msg.trackId);
+          this._send({ type: 'track_flags', trackId: msg.trackId, armed: next.armed, muted: next.muted });
+          break;
+        }
+        case 'transport_position': {
+          t.position = msg.position;
+          t.playStartedAtMs = Date.now();
+          break;
+        }
+        case 'play': {
+          t.state = t.activeRecorders.size > 0 ? 'recording' : 'playing';
+          t.playStartedAtMs = Date.now();
+          if (t.state === 'recording') {
+            const doc = this._doc();
+            const punchActive = t.punchIn !== null && t.punchOut !== null;
+            for (const rec of t.activeRecorders.values()) {
+              rec.seeded = false;
+              rec.windowStart = punchActive ? t.punchIn : t.position;
+              const lastRaw = this._lastKnownMidi.get(this._bindingKey(rec.binding));
+              if (typeof lastRaw === 'number') {
+                rec.gapFillValue = rec.min + (lastRaw / 127) * (rec.max - rec.min);
+              } else {
+                const track = doc && doc.motionTracks.find((tr) => tr.id === rec.trackId);
+                const fallback = track ? evaluateCurve(track.curve, rec.windowStart) : null;
+                rec.gapFillValue = fallback !== null && fallback !== undefined ? fallback : rec.min;
+              }
+            }
+          }
+          this._send({ type: 'transport', ...this._publicTransportState() });
+          break;
+        }
+        case 'pause': {
+          this._finalizeRecorders();
+          t.position = msg.position !== undefined ? msg.position : t.position;
+          t.state = 'paused';
+          this._send({ type: 'transport', ...this._publicTransportState() });
+          break;
+        }
+        case 'stop': {
+          this._finalizeRecorders();
+          t.position = msg.position !== undefined ? msg.position : t.position;
+          t.state = 'stopped';
+          this._send({ type: 'transport', ...this._publicTransportState() });
+          break;
+        }
+        case 'goto_start': { t.position = 0; this._send({ type: 'transport', ...this._publicTransportState() }); break; }
+        case 'goto_end': { t.position = msg.end || t.position; this._send({ type: 'transport', ...this._publicTransportState() }); break; }
+        case 'arm_record': {
+          const doc = this._doc();
+          t.activeRecorders.clear();
+          t.punchIn = typeof msg.punchIn === 'number' ? msg.punchIn : null;
+          t.punchOut = typeof msg.punchOut === 'number' ? msg.punchOut : null;
+          if (typeof msg.preroll === 'number' && msg.preroll >= 0) t.preroll = msg.preroll;
+          if (doc) {
+            const trackIdSet = Array.isArray(msg.trackIds) ? new Set(msg.trackIds) : null;
+            const candidates = doc.motionTracks.filter((tr) => {
+              const flags = t.trackFlags.get(tr.id);
+              if (flags) return flags.armed;
+              return trackIdSet ? trackIdSet.has(tr.id) : false;
+            });
+            for (const track of candidates) {
+              t.activeRecorders.set(track.id, { trackId: track.id, binding: track.midiBinding || null, min: track.min, max: track.max, samples: [], lastAcceptedAtMs: null, lastAcceptedValue: null, liveValue: null });
+            }
+          }
+          this._send({ type: 'armed', tracks: [...t.activeRecorders.keys()], punchIn: t.punchIn, punchOut: t.punchOut, preroll: t.preroll });
+          break;
+        }
+        case 'disarm_record': {
+          t.activeRecorders.clear();
+          t.punchIn = null;
+          t.punchOut = null;
+          this._send({ type: 'armed', tracks: [], punchIn: null, punchOut: null, preroll: t.preroll });
+          break;
+        }
+        case 'midi_cc': {
+          this._send({ type: 'midi_cc', device: msg.device, channel: msg.channel, controller: msg.controller, value: msg.value });
+          this._lastKnownMidi.set(this._bindingKey(msg), msg.value);
+          const nowMs = Date.now();
+          const SAMPLE_INTERVAL_MS = 1000 / 30; // matches the real server's capture-rate cap
+          const tNow = t.position + (nowMs - (t.playStartedAtMs || nowMs)) / 1000;
+          const punchActive = t.punchIn !== null && t.punchOut !== null;
+          const withinPunch = !punchActive || (tNow >= t.punchIn && tNow < t.punchOut);
+          for (const rec of t.activeRecorders.values()) {
+            if (!rec.binding || rec.binding.device !== msg.device || rec.binding.channel !== msg.channel || rec.binding.controller !== msg.controller) continue;
+            if (!withinPunch) continue;
+            const flags = t.trackFlags.get(rec.trackId);
+            if (flags && flags.muted) continue;
+            if (rec.lastAcceptedAtMs !== null && (nowMs - rec.lastAcceptedAtMs) < SAMPLE_INTERVAL_MS) continue;
+            const value = rec.min + (msg.value / 127) * (rec.max - rec.min);
+            if (typeof rec.lastAcceptedValue === 'number' && value === rec.lastAcceptedValue) continue;
+            if (!rec.seeded) {
+              rec.seeded = true;
+              if (typeof rec.windowStart === 'number' && tNow > rec.windowStart) {
+                const held = rec.gapFillValue !== null && rec.gapFillValue !== undefined ? rec.gapFillValue : value;
+                rec.samples.push({ t: rec.windowStart, v: held });
+                rec.liveValue = held;
+                this._send({ type: 'recording_sample', trackId: rec.trackId, t: rec.windowStart, v: held });
+              }
+            }
+            rec.samples.push({ t: tNow, v: value });
+            rec.lastAcceptedAtMs = nowMs;
+            rec.lastAcceptedValue = value;
+            rec.liveValue = value;
+            this._send({ type: 'recording_sample', trackId: rec.trackId, t: tNow, v: value });
+          }
+          break;
+        }
+        default: break;
+      }
+    }
+    close() { /* no-op: nothing real to tear down */ }
+  }
+
+  window.WebSocket = FakeWebSocket;
 })();
