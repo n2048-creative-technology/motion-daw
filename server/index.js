@@ -1334,6 +1334,47 @@ if (httpsServer) {
   console.log('No certs/tailscale.crt + certs/tailscale.key found — HTTPS server not started. Web MIDI will likely be blocked on non-localhost HTTP origins. See README.');
 }
 
+// ---------------------------------------------------------------------------
+// Boot-time autostart for the headless installation runtime — "set up the
+// service to run by default after reboot, running the assigned selected
+// project." Entirely opt-in via environment variables (unset = today's
+// unchanged behavior: nothing auto-starts, matches every session before
+// this). See README "Running as a boot service (systemd)" for the full
+// setup writeup — this is the piece systemd's unit file actually relies on.
+//
+// AUTOSTART_SERIAL_PORT: if set, connects to this serial path (e.g.
+// /dev/ttyACM0) before anything else — the playback service drives motion
+// over this same serialLink, so hardware must be connected before the loop
+// starts for the very first tick to actually reach real servos.
+//
+// AUTOSTART_PROJECT_ID: if set, starts playbackService looping this project
+// once the HTTP server is confirmed listening (not before — avoids a
+// narrow startup race where a request landing before `server.listen`'s own
+// callback fires would hit a not-yet-bound socket). A bad/missing project
+// id logs an error and leaves the server otherwise fully functional rather
+// than crashing the whole process over a typo in a systemd Environment=
+// line — someone can still fix it via the GUI without a restart.
+// ---------------------------------------------------------------------------
+async function autostart() {
+  if (process.env.AUTOSTART_SERIAL_PORT) {
+    try {
+      await serialLink.connect(process.env.AUTOSTART_SERIAL_PORT);
+      console.log(`Autostart: connected to serial port ${process.env.AUTOSTART_SERIAL_PORT}`);
+    } catch (e) {
+      console.error(`Autostart: failed to connect to serial port ${process.env.AUTOSTART_SERIAL_PORT}: ${e.message}`);
+    }
+  }
+  if (process.env.AUTOSTART_PROJECT_ID) {
+    try {
+      await playbackService.start(process.env.AUTOSTART_PROJECT_ID);
+      console.log(`Autostart: playback service looping project ${process.env.AUTOSTART_PROJECT_ID}`);
+    } catch (e) {
+      console.error(`Autostart: failed to start playback service for project ${process.env.AUTOSTART_PROJECT_ID}: ${e.message}`);
+    }
+  }
+}
+server.once('listening', () => { autostart().catch((e) => console.error('Autostart failed:', e)); });
+
 module.exports = { app, server, transport, serialLink };
 // transport + serialLink are exported in addition to app/server SOLELY so
 // test/*.js can drive real WS traffic against a live instance (see

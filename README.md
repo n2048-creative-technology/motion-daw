@@ -128,6 +128,69 @@ Without them, audio-output-device listing returns empty and the
 headless service simply runs motion-only, same as before this feature
 existed — no hard failure.
 
+## Running as a boot service (systemd)
+
+For an unattended installation (Raspberry Pi behind the artwork,
+nobody opening a browser after a power cut) the server can run as a
+systemd service that starts on boot and auto-connects hardware +
+starts looping a chosen project — no one needs to open the GUI at all
+after a reboot.
+
+**1. Find the project id to loop, and the ESP32's serial port:**
+
+```bash
+curl localhost:7890/api/projects              # find the project's "id"
+curl localhost:7890/api/serial/ports          # find the ESP32's "path" (e.g. /dev/ttyACM0)
+```
+
+**2. Install the unit file** (`deploy/servo-web-daw.service`):
+
+```bash
+sudo bash deploy/install-service.sh
+sudo nano /etc/systemd/system/servo-web-daw.service
+```
+
+Edit `WorkingDirectory` (this checkout's real path), `User` (the
+account that should run it — not root), and the two `Environment=`
+lines for `AUTOSTART_SERIAL_PORT` and `AUTOSTART_PROJECT_ID` from
+step 1.
+
+**3. Enable and start it:**
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now servo-web-daw
+```
+
+`enable` makes it survive a reboot; `--now` also starts it
+immediately so you don't have to reboot to test it.
+
+**4. Verify:**
+
+```bash
+systemctl status servo-web-daw
+curl localhost:7890/api/playback-service/status   # should show "running": true
+journalctl -u servo-web-daw -f                    # live logs
+```
+
+**How this works / what's safe:** `AUTOSTART_SERIAL_PORT` and
+`AUTOSTART_PROJECT_ID` are both plain opt-in environment variables
+read once at server startup (see `server/index.js`'s `autostart()`) —
+leaving either unset is identical to every server run before this
+feature existed (nothing auto-connects/auto-plays). A wrong/missing
+project id or serial path logs an error to the journal and leaves the
+server otherwise fully working — it does NOT crash the process, so
+you can always open the GUI and fix the mapping/project without
+needing to touch the systemd unit. `Restart=on-failure` in the unit
+file means a real crash (not a bad-config case, which doesn't crash
+at all) gets retried automatically.
+
+The authoring GUI still works completely normally while this is
+running — opening a browser to `http://<the-pi>:7890` lets you edit
+other projects, pick a different one to loop live (Service modal →
+Stop, pick another project, Start), or just watch the installation's
+live transport position, same as always.
+
 ## Directory layout
 
 ```
@@ -144,6 +207,7 @@ web-daw/
   frontend/            static frontend, no build step
     js/api.js, ws.js, audio-engine.js, waveform.js, midi.js, timeline.js, mixer.js, app.js
   demo/                static GitHub Pages build (see "Live demo" above)
+  deploy/              systemd unit + install script (see "Running as a boot service" above)
   projects/            per-project JSON + copied audio files
   certs/               self-signed HTTPS cert for Web MIDI
   test/                protocol unit tests

@@ -1,0 +1,42 @@
+[Unit]
+Description=Servo Web DAW (web-daw) — authoring server + headless playback service
+After=network-online.target sound.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# EDIT these three paths/values for your machine before installing:
+WorkingDirectory=/home/pi/servo-motion-controller/web-daw
+ExecStart=/usr/bin/node server/index.js
+User=pi
+
+# Opt-in autostart — see server/index.js's own comment on these two
+# vars for exactly what each one does and how a bad value fails safe
+# (logs an error, server stays up) rather than crashing the service.
+#
+# AUTOSTART_SERIAL_PORT: the ESP32 Master's serial device path. Find it
+# with `ls /dev/ttyACM*` or `ls /dev/ttyUSB*` while the board is
+# plugged in, or query the running server's own /api/serial/ports.
+#
+# AUTOSTART_PROJECT_ID: the project to loop on boot. Get this from the
+# GUI's project dropdown's URL/selection, or `curl localhost:7890/api/projects`
+# and read the "id" field of the one you want.
+Environment=PORT=7890
+Environment=HTTPS_PORT=7891
+Environment=AUTOSTART_SERIAL_PORT=/dev/ttyACM0
+Environment=AUTOSTART_PROJECT_ID=REPLACE_WITH_REAL_PROJECT_ID
+
+Restart=on-failure
+RestartSec=5
+# Give ffmpeg/aplay time to release the ALSA device on a restart (see
+# server/audio-player.js's stop()) rather than racing a near-instant
+# respawn into "device busy" — matches the 2s SIGKILL fallback that
+# module itself already waits for internally.
+TimeoutStopSec=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=servo-web-daw
+
+[Install]
+WantedBy=multi-user.target
