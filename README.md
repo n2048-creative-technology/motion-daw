@@ -2945,3 +2945,96 @@ route's field whitelist and `addAudioTrack`'s default shape) — confirmed
 both HTTP/HTTPS back up and both live projects' data untouched
 afterward.
 
+## Mono-mix playback preview; ruler-as-scrollbar; zoom into a dragged timeframe
+
+Three more follow-ups, all frontend-only (no server routes touched, no
+restart needed — deployed live immediately).
+
+**Mono-mix playback preview** — "is it possible for the web UI to
+actually play the audio tracks as a mono mix without affecting how the
+files are played on the [Pi] host?" Confirmed safe before building
+anything: there's no separate hardware audio pipeline today (checked
+`playback-service.js`, which explicitly documents it drives motion
+automation only, no audio output); Web Audio in the browser tab is the
+only place audio plays, so this is purely a local playback mode with
+zero effect anywhere else. Added a "Mono mix" checkbox next to the
+transport; when on, every clip's `AudioBufferSourceNode` routes through
+one shared `GainNode` forced to `channelCount:1` instead of straight to
+`ctx.destination` — the Web Audio spec's own stereo-to-mono downmix
+rule applies (L+R genuinely summed, not one channel dropped), then that
+mono signal fans back out to real stereo output. A per-BROWSER
+preference via `localStorage`, deliberately NOT saved into the project
+JSON — doesn't affect any other viewer or the project file itself.
+Takes effect on the next Play press (doesn't live-rewire an
+already-playing graph, matching this file's existing "doesn't
+retroactively reschedule" posture elsewhere).
+
+**"Could the timeline itself be the scrollbar?"** — replaces the
+previous pass's separate `#timelineHScrollbar` strip entirely: the
+scroll thumb is now overlaid DIRECTLY on the ruler instead of taking
+its own row. `#rulerScrollThumbTrack` is sticky on BOTH `top` AND
+`left` (unlike `#rulerCanvas`, sticky `top`-only so it keeps scrolling
+horizontally with the ruler content underneath) with a negative
+`margin-top` pulling it back up to overlap the canvas's box instead of
+stacking below it — two sticky siblings alone don't overlap, that
+negative margin is what actually achieves it. An earlier attempt
+wrapped both in one shared sticky parent with absolute children
+instead; that broke horizontal stickiness (the wrapper only had `top`,
+not `left`) and was caught via a real `getBoundingClientRect()`
+measurement before being fixed to this simpler approach. Thumb
+width/position is computed from the viewport-vs-content ratio exactly
+like a native scrollbar, draggable via mouse+touch.
+
+Caught a second real bug during testing: when the project already fits
+the viewport (nothing to scroll), the thumb fills the entire track —
+and since it had `pointer-events:auto` unconditionally, it silently
+swallowed EVERY ruler interaction underneath it (click-to-seek,
+punch-drag, the new Alt+drag-to-zoom below) whenever a project was
+small enough to fit on screen. Fixed by disabling the thumb's own
+pointer-events specifically in the "nothing to scroll" case — there's
+nothing useful to drag then anyway, so this costs nothing.
+
+**Zoom horizontally into a selected timeframe** — Alt+drag on the ruler
+(distinct from a plain drag, which still selects a punch range) draws a
+blue preview range (visually distinct from punch's red shading, drawn
+on top of it so an Alt-drag started while a punch range exists stays
+visible) and on release calls `zoomToTimeframe(t0, t1)`: sets `pxPerSec`
+so the dragged range fills the viewport width (with a small 5% padding
+so the range's own edges aren't flush against the viewport edge,
+matching `fitAll()`/`zoomSelected()`'s existing convention), then
+scrolls so `t0` sits at the left edge. Horizontal-only, deliberately —
+vertical zoom/scroll is left alone, applying the same lesson already
+learned from `zoomSelected()`'s own earlier horizontal-only correction
+in this project's history. Touch has no Alt-key equivalent, so on touch
+a ruler drag always does punch-select only (same as before this
+feature existed) — not a regression, just an acknowledged touch-input
+gap.
+
+**Verified**:
+- Mono-mix toggle: confirmed the real checkbox exists, defaults
+  unchecked, persists through `localStorage` across a real page
+  reload, and `AudioEngine.play()` runs without error with mono mix
+  active and real audio loaded.
+- Ruler-as-scrollbar: confirmed the old `#timelineHScrollbar` strip is
+  genuinely gone; measured real `getBoundingClientRect()`s confirming
+  the thumb overlaps the ruler (not stacked below); confirmed a real
+  screenshot shows the thumb rendering ON the ruler alongside its time
+  ticks; scrolled the real timeline and confirmed the thumb followed;
+  dragged the real thumb via genuine `Input.dispatchMouseEvent` calls
+  and confirmed `#timelineScroll`'s `scrollLeft` followed proportionally
+  in both directions.
+- Zoom-into-timeframe: dispatched a real Alt+drag via CDP mouse events
+  outside the thumb's own area (first attempt accidentally landed ON
+  the thumb and silently did nothing — exactly the pointer-events bug
+  above, caught by this very test) and confirmed the ruler canvas's
+  real rendered width and the zoom slider's value both changed
+  correctly, confirmed `#timelineScroll` scrolled to the right
+  position, and confirmed the real punch-range state was NOT touched
+  by the Alt-drag. Re-ran plain click-to-seek, plain drag-to-punch-
+  select, and thumb-drag-to-scroll afterward as a regression check —
+  all three still work correctly alongside the new Alt-drag gesture.
+
+No production restart required (pure frontend changes) — confirmed
+live via direct `curl` checks against the deployed JS/HTML, and
+confirmed both live projects' data untouched throughout.
+

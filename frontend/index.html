@@ -127,6 +127,17 @@
     <button id="btnGotoEnd" title="Go to end">⏭</button>
     <span id="timeDisplay">00:00.000</span>
     <span id="transportState" class="status-text">stopped</span>
+    <!-- "Is it possible for the web UI to actually play the audio tracks
+         as a mono mix without affecting how the files are played on the
+         [Pi] host?" — confirmed safe: there is no separate hardware-side
+         audio pipeline today, Web Audio in THIS browser tab is the only
+         place audio actually plays, so this is purely an additional
+         local playback mode with zero effect on anything else. Persists
+         per-browser via localStorage (see app.js), not per-project —
+         it's a personal listening preference, not project data, so it
+         deliberately does NOT get saved into the project JSON or synced
+         to any other viewer. -->
+    <label title="Sum all audio tracks to mono for playback in THIS browser only — a local listening preference, has no effect on the project file or any other viewer/output"><input type="checkbox" id="monoMixToggle" /> Mono mix</label>
 
     <span class="punch-controls" title="Punch-in/out recording segment: drag on the ruler, or set exact times here">
       <label>In <input id="punchInInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
@@ -196,26 +207,34 @@
         <button id="btnDeleteSelected" title="Delete every currently-selected point (Delete/Backspace)" disabled>Delete selected</button>
         <button id="btnTouchMultiSelect" title="Touch-only multi-select: while ON, tapping a point ADDS it to the current selection instead of replacing it (the touch equivalent of holding Shift/Ctrl while clicking)">Multi-select</button>
       </div>
-      <!-- Always-visible horizontal time scrollbar, placed ABOVE the ruler/
-           time scale (explicit preference: "I prefer having the time
-           scrollbar on top of the time scale, not at the bottom"). A
-           custom scrollbar rather than relying on the browser's native
-           one on #timelineScroll — native scrollbars (a) only appear at
-           the very bottom of the scrollable area, which on this page is
-           below every track row, not above the ruler, and (b) on most
-           desktop OSes auto-hide until you actually scroll/hover, which
-           defeats "always visible as part of the GUI design". This is a
-           thin div whose own overflow-x:scroll area mirrors
-           #timelineScroll's real scrollable width — see timeline.js's
-           syncHScrollbarWidth()/wiring in init() for the bidirectional
-           scrollLeft sync that keeps the two in lockstep either
-           direction (dragging this bar scrolls the timeline, and
-           scrolling/panning the timeline moves this bar's thumb). -->
-      <div id="timelineHScrollbar" title="Drag to scroll the timeline horizontally">
-        <div id="timelineHScrollbarContent"></div>
-      </div>
+      <!-- "Could the timeline itself be the scrollbar?" — replaces the
+           separate #timelineHScrollbar strip from the previous pass:
+           instead of a dedicated blank strip, the scroll thumb is now
+           overlaid DIRECTLY on the ruler (#rulerScrollThumbTrack/
+           #rulerScrollThumb below), saving the vertical space that
+           strip used and making the ruler itself double as the
+           scrollbar. See timeline.js's drawRuler()/syncRulerScrollThumb()
+           for the sizing math and init() for the drag wiring. -->
       <div id="timelineScroll">
-        <canvas id="rulerCanvas" height="28"></canvas>
+        <canvas id="rulerCanvas" height="28" title="Click to seek · Drag to select a punch range · Alt+drag to zoom into a timeframe"></canvas>
+        <!-- "Could the timeline itself be the scrollbar?" — the scroll
+             thumb is overlaid DIRECTLY on the ruler. #rulerScrollThumbTrack
+             is sticky on BOTH top AND left (unlike #rulerCanvas, which is
+             sticky top-only so it keeps scrolling horizontally WITH the
+             ruler content) so it stays pinned at a fixed spot in the
+             VIEWPORT regardless of scroll in either direction — exactly
+             what a real scrollbar track does. margin-top:-28px (its own
+             height) pulls it back up to overlap #rulerCanvas's box
+             instead of rendering as a second row below it (two sticky
+             siblings otherwise just stack in normal block flow — this
+             negative margin is what actually achieves the overlay; see
+             style.css's own comment on this element for the full
+             reasoning, including the first, wrong, nested-wrapper
+             attempt that was caught by a real layout measurement before
+             being fixed). -->
+        <div id="rulerScrollThumbTrack" title="Drag to scroll the timeline horizontally">
+          <div id="rulerScrollThumb"></div>
+        </div>
         <div id="tracksContainer"></div>
         <div id="punchOverlayFull" class="punch-overlay-full" style="display:none"></div>
       </div>

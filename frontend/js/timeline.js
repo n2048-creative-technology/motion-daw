@@ -292,10 +292,62 @@ const Timeline = (() => {
   }
 
   let punchIn = null, punchOut = null; // seconds, null = no segment selected
-  let rulerDrag = null; // {startX} while dragging a new selection on the ruler
+  let rulerDrag = null; // {startX, moved, zoomMode} while dragging a new selection on the ruler
+  // "Zoom horizontally into selected timeframe" — the live in-progress
+  // range while an Alt+ruler-drag is underway (see rulerCanvas's
+  // mousedown/mousemove/mouseup wiring in init()). Kept entirely
+  // separate from punchIn/punchOut so dragging a zoom range never
+  // mutates the real punch-record selection, even though both reuse the
+  // same ruler-shading/full-height-overlay visuals (see drawRuler() and
+  // updatePunchOverlay() below — both check zoomRangePreview FIRST and
+  // fall back to the real punch range only when no zoom drag is active).
+  let zoomRangePreview = null; // {t0, t1} or null
 
   const container = () => document.getElementById('tracksContainer');
   const rulerCanvas = () => document.getElementById('rulerCanvas');
+  const realScrollEl = () => container().parentElement; // #timelineScroll
+
+  // "Could the timeline itself be the scrollbar?" — module-level (not
+  // inside init()) so render() can call it directly: positions/sizes
+  // the ruler-overlay scroll thumb (#rulerScrollThumb) to represent the
+  // current viewport as a fraction of the full scrollable content,
+  // exactly like a native scrollbar thumb. Called from render() (content
+  // width can change) AND wired to #timelineScroll's 'scroll' event in
+  // init() (position changes from pan-drag/native-scroll/keyboard/etc.)
+  // so the thumb never drifts out of sync with the real scroll state
+  // regardless of how that state changed.
+  function syncRulerScrollThumb() {
+    const thumb = document.getElementById('rulerScrollThumb');
+    const track = document.getElementById('rulerScrollThumbTrack');
+    if (!thumb || !track) return;
+    const scrollEl = realScrollEl();
+    const viewportW = scrollEl.clientWidth - TRACK_HEAD_WIDTH;
+    const contentW = scrollEl.scrollWidth - TRACK_HEAD_WIDTH;
+    track.style.width = Math.max(0, viewportW) + 'px';
+    if (contentW <= viewportW || contentW <= 0) {
+      // Nothing to scroll — thumb fills the whole track, matching a
+      // native scrollbar's behavior when content already fits. Crucially
+      // ALSO disables its own pointer-events in this case: a full-width
+      // thumb sitting on TOP of the ruler would otherwise silently
+      // swallow every ordinary ruler interaction (click-to-seek,
+      // drag-to-punch-select, Alt+drag-to-zoom) whenever the project
+      // simply fits the viewport — a real bug caught via a failed live
+      // click-through test, not a hypothetical. There's nothing useful
+      // to drag when there's no scroll range anyway, so removing
+      // interactivity here costs nothing.
+      thumb.style.left = '0px';
+      thumb.style.width = Math.max(0, viewportW) + 'px';
+      thumb.style.pointerEvents = 'none';
+      return;
+    }
+    thumb.style.pointerEvents = 'auto';
+    const thumbWidth = Math.max(20, viewportW * (viewportW / contentW));
+    const maxScrollLeft = contentW - viewportW;
+    const maxThumbLeft = viewportW - thumbWidth;
+    const scrollFraction = scrollEl.scrollLeft / maxScrollLeft;
+    thumb.style.width = thumbWidth + 'px';
+    thumb.style.left = (scrollFraction * maxThumbLeft) + 'px';
+  }
 
   function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb }) {
     onChange = changeCb;
@@ -316,33 +368,65 @@ const Timeline = (() => {
     const fitBtn = document.getElementById('btnFitAll');
     if (fitBtn) fitBtn.addEventListener('click', fitAll);
 
-    // ---- Always-visible horizontal scrollbar <-> #timelineScroll sync ----
-    // "Make the horizontal scrollbar for the time always visible as part
-    // of the GUI design" + "I prefer having the time scrollbar on top of
-    // the time scale, not at the bottom" — #timelineHScrollbar (see its
-    // own CSS/HTML comments) is a separate scrollable strip positioned
-    // above the ruler; this keeps its scrollLeft and #timelineScroll's
-    // real scrollLeft mirroring each other continuously, in BOTH
-    // directions, with a reentrancy guard (`syncingScroll`) so the two
-    // 'scroll' listeners don't ping-pong each other into an infinite
-    // feedback loop (each one setting the other's scrollLeft would
-    // otherwise re-trigger that other element's own 'scroll' event).
-    const hScrollbar = document.getElementById('timelineHScrollbar');
-    const realScrollEl = () => container().parentElement; // #timelineScroll
-    let syncingScroll = false;
-    if (hScrollbar) {
-      hScrollbar.addEventListener('scroll', () => {
-        if (syncingScroll) return;
-        syncingScroll = true;
-        realScrollEl().scrollLeft = hScrollbar.scrollLeft;
-        syncingScroll = false;
+    // ---- "Could the timeline itself be the scrollbar?" ----
+    // Replaces the earlier separate #timelineHScrollbar strip: the
+    // horizontal scroll thumb is overlaid DIRECTLY on the ruler
+    // (#rulerScrollThumbTrack/#rulerScrollThumb in index.html/style.css,
+    // sizing logic in the module-level syncRulerScrollThumb() above —
+    // shared with render()) instead of a dedicated blank strip taking
+    // up its own row. This block wires the live 'scroll' listener plus
+    // the thumb's own drag-to-scroll gesture (mouse + touch).
+    realScrollEl().addEventListener('scroll', syncRulerScrollThumb);
+
+    // Dragging the thumb itself scrolls #timelineScroll — the reverse
+    // direction of the sync above (that one reacts to scroll changes;
+    // this one CAUSES them). Mouse + touch, module-level drag state
+    // (`thumbDrag`) read by ONE set of window-level listeners
+    // registered here in init() — same discipline as every other drag
+    // gesture in this file (clip-drag, point-drag, pan-drag), avoiding
+    // the listener-leak mistake caught earlier in this project's work.
+    let thumbDrag = null; // {startClientX, startScrollLeft, viewportW, contentW}
+    const thumbEl = document.getElementById('rulerScrollThumb');
+    if (thumbEl) {
+      function startThumbDrag(clientX) {
+        const scrollEl = realScrollEl();
+        thumbDrag = {
+          startClientX: clientX,
+          startScrollLeft: scrollEl.scrollLeft,
+          viewportW: scrollEl.clientWidth - TRACK_HEAD_WIDTH,
+          contentW: scrollEl.scrollWidth - TRACK_HEAD_WIDTH,
+        };
+      }
+      function moveThumbDrag(clientX) {
+        if (!thumbDrag) return;
+        const { startClientX, startScrollLeft, viewportW, contentW } = thumbDrag;
+        if (contentW <= viewportW) return; // nothing to scroll
+        const thumbWidth = Math.max(20, viewportW * (viewportW / contentW));
+        const maxThumbLeft = viewportW - thumbWidth;
+        const maxScrollLeft = contentW - viewportW;
+        // Moving the mouse by deltaPx moves the thumb by deltaPx, which
+        // in turn represents deltaPx/maxThumbLeft of the full scroll
+        // range — converts 1:1 pixel drag of the (shorter) thumb into
+        // the (longer) actual content's scroll distance.
+        const deltaPx = clientX - startClientX;
+        const deltaScroll = maxThumbLeft > 0 ? (deltaPx / maxThumbLeft) * maxScrollLeft : 0;
+        realScrollEl().scrollLeft = Math.max(0, Math.min(maxScrollLeft, startScrollLeft + deltaScroll));
+      }
+      thumbEl.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        startThumbDrag(e.clientX);
       });
-      realScrollEl().addEventListener('scroll', () => {
-        if (syncingScroll) return;
-        syncingScroll = true;
-        hScrollbar.scrollLeft = realScrollEl().scrollLeft;
-        syncingScroll = false;
-      });
+      thumbEl.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        startThumbDrag(e.touches[0].clientX);
+      }, { passive: true });
+      window.addEventListener('mousemove', (e) => moveThumbDrag(e.clientX));
+      window.addEventListener('mouseup', () => { thumbDrag = null; });
+      window.addEventListener('touchmove', (e) => {
+        if (!thumbDrag || e.touches.length !== 1) return;
+        moveThumbDrag(e.touches[0].clientX);
+      }, { passive: true });
+      window.addEventListener('touchend', () => { thumbDrag = null; });
     }
 
     // ---- Drag-to-pan the timeline horizontally (mouse AND touch) ----
@@ -464,12 +548,20 @@ const Timeline = (() => {
     window.addEventListener('touchend', () => clipDragRelease());
     window.addEventListener('touchcancel', () => clipDragRelease());
 
-    // Ruler click = seek (unchanged); ruler drag = select a punch segment.
-    // A plain click (no movement) still seeks, matching prior behavior.
+    // Ruler click = seek (unchanged); ruler drag = select a punch segment;
+    // Alt+ruler-drag = select a TIMEFRAME to zoom horizontally into ("zoom
+    // horizontally into selected timeframe") — a third, deliberately
+    // distinct gesture on the same canvas: Alt is free (Shift/Ctrl/Cmd are
+    // already used elsewhere for additive point-selection), and keeping
+    // it on the ruler (not a new button+modal) matches "drag here to pick
+    // a time range" being the most direct way to express the request.
+    // Plain drag still does punch-select; Alt+drag never touches punch
+    // state. A plain click (no movement) always still seeks, regardless
+    // of Alt — same as before.
     rulerCanvas().addEventListener('mousedown', (e) => {
       const rect = rulerCanvas().getBoundingClientRect();
       const x = e.clientX - rect.left + container().parentElement.scrollLeft;
-      rulerDrag = { startX: x, moved: false };
+      rulerDrag = { startX: x, moved: false, zoomMode: e.altKey };
     });
     // Touch equivalent of the ruler mousedown above — same state object,
     // resolved by the shared touchmove/touchend pair registered below.
@@ -480,7 +572,7 @@ const Timeline = (() => {
       e.preventDefault();
       const rect = rulerCanvas().getBoundingClientRect();
       const x = touch.clientX - rect.left + container().parentElement.scrollLeft;
-      rulerDrag = { startX: x, moved: false };
+      rulerDrag = { startX: x, moved: false, zoomMode: false }; // no Alt-key equivalent on touch; punch-drag only
     }, { passive: false });
     window.addEventListener('mousemove', (e) => {
       if (!rulerDrag) return;
@@ -488,9 +580,24 @@ const Timeline = (() => {
       const x = e.clientX - rect.left + container().parentElement.scrollLeft;
       if (Math.abs(x - rulerDrag.startX) > 3) rulerDrag.moved = true;
       if (rulerDrag.moved) {
-        const t0 = Math.max(0, xToTime(Math.min(rulerDrag.startX, x)));
-        const t1 = Math.max(0, xToTime(Math.max(rulerDrag.startX, x)));
-        setPunchRange(t0, t1, { fromDrag: true });
+        if (rulerDrag.zoomMode) {
+          // Live preview of the zoom-target range as a selection overlay,
+          // reusing the SAME visual overlay the punch range uses (it's
+          // just a time-span highlight on the ruler/lanes either way) —
+          // zoomRangePreview is read by drawRuler()/updatePunchOverlay()
+          // instead of punchIn/punchOut while in zoomMode, so dragging a
+          // zoom range never mutates the real punch-record state.
+          zoomRangePreview = {
+            t0: Math.max(0, xToTime(Math.min(rulerDrag.startX, x))),
+            t1: Math.max(0, xToTime(Math.max(rulerDrag.startX, x))),
+          };
+          drawRuler();
+          updatePunchOverlay();
+        } else {
+          const t0 = Math.max(0, xToTime(Math.min(rulerDrag.startX, x)));
+          const t1 = Math.max(0, xToTime(Math.max(rulerDrag.startX, x)));
+          setPunchRange(t0, t1, { fromDrag: true });
+        }
       }
     });
     window.addEventListener('mouseup', (e) => {
@@ -501,6 +608,11 @@ const Timeline = (() => {
         const x = e.clientX - rect.left + container().parentElement.scrollLeft;
         const t = xToTime(x);
         if (onSeek) onSeek(Math.max(0, t));
+      } else if (rulerDrag.zoomMode) {
+        if (zoomRangePreview) zoomToTimeframe(zoomRangePreview.t0, zoomRangePreview.t1);
+        zoomRangePreview = null;
+        drawRuler();
+        updatePunchOverlay();
       } else {
         notifyPunchChange();
       }
@@ -734,6 +846,40 @@ const Timeline = (() => {
     render();
   }
 
+  // ---- Zoom horizontally into a dragged timeframe (ruler Alt+drag) ----
+  // "Zoom horizontally into selected timeframe" — sets pxPerSec so the
+  // dragged [t0,t1] range exactly fills the current lane viewport width,
+  // then scrolls so t0 sits at the left edge. Horizontal-only,
+  // deliberately: vertical zoom/scroll is untouched, same scoping
+  // discipline as zoomSelected()'s own horizontal-only fix (see that
+  // function's own history — the user explicitly corrected an earlier
+  // version of THAT feature for changing vertical zoom when it
+  // shouldn't have; this new feature was designed correctly from the
+  // start with that lesson already applied). A tiny time padding (5% of
+  // the range, floor 0.1s) on each side keeps the selected range's own
+  // edges from sitting flush against the viewport edge, matching
+  // fitAll()/zoomSelected()'s existing "don't render edge content flush
+  // against the edge" convention.
+  function zoomToTimeframe(t0, t1) {
+    const scrollEl = document.getElementById('timelineScroll');
+    if (!scrollEl || !project) return;
+    if (t1 <= t0) return; // degenerate/zero-width drag — nothing to zoom into
+    const padding = Math.max(0.1, (t1 - t0) * 0.05);
+    const paddedT0 = Math.max(0, t0 - padding);
+    const paddedT1 = t1 + padding;
+    const span = paddedT1 - paddedT0;
+
+    const viewportW = scrollEl.clientWidth;
+    const laneViewportW = Math.max(50, viewportW - TRACK_HEAD_WIDTH);
+    const neededPxPerSec = span > 0 ? laneViewportW / span : PX_PER_SEC_MAX;
+    pxPerSec = Math.max(PX_PER_SEC_MIN, Math.min(PX_PER_SEC_MAX, neededPxPerSec));
+    const zoomRangeEl = document.getElementById('zoomRange');
+    if (zoomRangeEl) zoomRangeEl.value = pxPerSec;
+
+    render();
+    scrollEl.scrollLeft = Math.max(0, timeToX(paddedT0));
+  }
+
   // ---- Zoom to selected points ----
   // Same mental model as fitAll() above, but scoped to the current point
   // SELECTION instead of the whole project: horizontal zoom fits the
@@ -812,20 +958,7 @@ const Timeline = (() => {
 
     drawRuler();
     updatePunchOverlay();
-    syncHScrollbarWidth(totalWidth);
-  }
-
-  // Keeps the always-visible custom scrollbar's inner content div
-  // exactly as wide as the real timeline content (#tracksContainer's
-  // totalWidth) — this is what gives #timelineHScrollbar the same
-  // scrollable range as #timelineScroll itself, so dragging its thumb
-  // all the way across pans exactly as far as the real content allows,
-  // no more, no less. Called on every render() (horizontal zoom and
-  // duration changes both go through render(), so this never drifts
-  // out of sync with either).
-  function syncHScrollbarWidth(totalWidth) {
-    const content = document.getElementById('timelineHScrollbarContent');
-    if (content) content.style.width = (totalWidth + TRACK_HEAD_WIDTH) + 'px';
+    syncRulerScrollThumb();
   }
 
   function drawRuler() {
@@ -840,6 +973,15 @@ const Timeline = (() => {
     if (punchIn !== null && punchOut !== null) {
       ctx.fillStyle = 'rgba(225, 85, 85, 0.25)';
       ctx.fillRect(timeToX(punchIn), 0, timeToX(punchOut) - timeToX(punchIn), h);
+    }
+    // "Zoom horizontally into selected timeframe" — Alt+drag preview
+    // shading, visually distinct (blue, not punch-red) so it's never
+    // confused with the punch-record range while both are shown on the
+    // same ruler. Drawn on top of (after) the punch shading so an
+    // Alt-drag started while a punch range exists stays visible.
+    if (zoomRangePreview) {
+      ctx.fillStyle = 'rgba(78, 154, 241, 0.3)';
+      ctx.fillRect(timeToX(zoomRangePreview.t0), 0, timeToX(zoomRangePreview.t1) - timeToX(zoomRangePreview.t0), h);
     }
 
     ctx.strokeStyle = '#444';
@@ -1585,7 +1727,7 @@ const Timeline = (() => {
   return {
     init, setProject, setDuration, setPlayhead, render, drawMotionCurve,
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
-    zoomSelected,
+    zoomSelected, zoomToTimeframe,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
     isTouchMultiSelect, setTouchMultiSelect,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),

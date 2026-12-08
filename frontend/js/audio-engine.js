@@ -13,7 +13,9 @@
 // NO per-track mute: audio tracks no longer have a mute control (removed
 // along with Pin, per explicit request — "remove the mute and pin from
 // audio tracks"). Every loaded clip's source connects straight to
-// ctx.destination with no GainNode/mute plumbing in between.
+// ctx.destination with no GainNode/mute plumbing in between, UNLESS
+// mono-mix mode is on (see setMonoMix() below), in which case every
+// clip instead routes through one shared mono-sum path.
 const AudioEngine = (() => {
   let ctx = null;
   const clips = new Map(); // clipId -> { buf: AudioBuffer, trackId, startTime }
@@ -21,10 +23,59 @@ const AudioEngine = (() => {
   let startedAtCtxTime = 0; // ctx.currentTime when play started
   let startedAtPosition = 0; // transport position (s) at that moment
   let playing = false;
+  // "Is it possible for the web UI to play the audio tracks as a mono
+  // mix without affecting how the files play on the [Pi] host?" — yes,
+  // confirmed safe: there's no separate hardware audio pipeline today,
+  // this browser tab's Web Audio graph is the ONLY place audio plays,
+  // so this is purely a local output-routing choice with zero effect on
+  // anything else (the project file, the Pi, another viewer's tab).
+  // When true, every clip's source connects through monoMergeGain (a
+  // single GainNode all clips share) instead of straight to
+  // ctx.destination. monoMergeGain is configured as explicitly
+  // mono (channelCount:1) so the Web Audio spec's own stereo->mono
+  // downmix rule applies to anything connecting into it — a stereo
+  // source gets its L+R summed, not just its left channel played
+  // twice — and that single mono signal then fans back out to the
+  // real stereo destination normally.
+  let monoMix = false;
+  let monoMergeGain = null; // lazily created the first time it's needed
 
   function ensureCtx() {
     if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
     return ctx;
+  }
+
+  // Builds (once) the mono-sum routing node: a GainNode forced to
+  // channelCount:1 with channelCountMode:'explicit' and
+  // channelInterpretation:'speakers' — connecting a stereo source into
+  // a node configured this way triggers the Web Audio spec's own
+  // standard stereo-to-mono downmix (L and R summed, not one channel
+  // dropped), so every clip's audio genuinely combines into one signal
+  // rather than silently losing a channel. That mono signal then
+  // connects onward to ctx.destination, which upmixes it back to
+  // stereo for actual playback (identical on both output channels).
+  function ensureMonoMixGraph() {
+    if (monoMergeGain) return monoMergeGain;
+    monoMergeGain = ctx.createGain();
+    monoMergeGain.channelCount = 1;
+    monoMergeGain.channelCountMode = 'explicit';
+    monoMergeGain.channelInterpretation = 'speakers';
+    monoMergeGain.connect(ctx.destination);
+    return monoMergeGain;
+  }
+
+  // Toggles mono-mix mode. Takes effect on the NEXT play() call (same
+  // "doesn't retroactively reschedule" posture as setClipStartTime()
+  // elsewhere in this file) — if something is already playing when this
+  // is toggled, the CURRENT pass keeps whatever routing it started with,
+  // and the change applies cleanly the next time Play is pressed. This
+  // avoids the complexity/risk of rewiring live AudioBufferSourceNodes
+  // mid-playback (Web Audio doesn't support reconnecting a node's output
+  // while preserving its exact playback position without extra
+  // bookkeeping that isn't worth it for what is fundamentally a
+  // monitoring preference, not a correctness-critical feature).
+  function setMonoMix(enabled) {
+    monoMix = !!enabled;
   }
 
   async function loadClip(clipId, trackId, url, startTime) {
@@ -94,10 +145,11 @@ const AudioEngine = (() => {
     stopSources();
     startedAtPosition = fromPosition;
     startedAtCtxTime = ctx.currentTime + 0.05; // small lookahead for scheduling accuracy
+    const outputNode = monoMix ? ensureMonoMixGraph() : ctx.destination;
     for (const [clipId, { buf, startTime }] of clips.entries()) {
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(ctx.destination);
+      src.connect(outputNode);
       // Three cases relative to the transport position this play() call
       // starts from:
       //   1. The clip's whole span is in the past (startTime+duration <=
@@ -149,7 +201,7 @@ const AudioEngine = (() => {
 
   return {
     ensureCtx, loadClip, setClipStartTime, unloadClip, unloadTrack, getClipBuffer, longestDuration,
-    currentPosition, play, pause, stop, gotoPosition,
+    currentPosition, play, pause, stop, gotoPosition, setMonoMix,
     get isPlaying() { return playing; },
   };
 })();

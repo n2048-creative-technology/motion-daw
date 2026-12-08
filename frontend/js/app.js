@@ -1140,6 +1140,24 @@
     el('btnRecord').addEventListener('click', toggleRecord);
     el('mixerToggle').addEventListener('change', (e) => Mixer.setVisible(e.target.checked));
 
+    // "Play the audio tracks as a mono mix" — a personal, per-BROWSER
+    // listening preference (not project data — doesn't get saved into
+    // the project JSON, doesn't affect any other viewer or the Pi host
+    // in any way, since Web Audio in this tab is the only place audio
+    // ever plays). Persisted via localStorage so it survives a reload,
+    // restored here at init() time before the user has a chance to
+    // press Play with the wrong state showing.
+    const monoMixToggle = el('monoMixToggle');
+    if (monoMixToggle) {
+      const saved = localStorage.getItem('webdaw_monoMix') === '1';
+      monoMixToggle.checked = saved;
+      AudioEngine.setMonoMix(saved);
+      monoMixToggle.addEventListener('change', (e) => {
+        AudioEngine.setMonoMix(e.target.checked);
+        localStorage.setItem('webdaw_monoMix', e.target.checked ? '1' : '0');
+      });
+    }
+
     el('punchInInput').addEventListener('change', applyPunchFieldsToTimeline);
     el('punchOutInput').addEventListener('change', applyPunchFieldsToTimeline);
     el('btnClearPunch').addEventListener('click', () => {
