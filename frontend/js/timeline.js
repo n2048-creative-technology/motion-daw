@@ -1386,18 +1386,26 @@ const Timeline = (() => {
     // "The settings and buttons of the automation tracks are still on
     // the track. I want them moved to the modal that opens when
     // clicking on the track name. Everything except name and the rec
-    // enable." Every control that used to live here (collapse toggle,
-    // move-up/down, Enabled checkbox, min/max, Learn MIDI + binding
-    // text, hardware-target node/axis, Delete track) has moved into
-    // openTrackEditModal()'s motion-only fields section below — opened
-    // by the SAME track-name button that already opened it for
-    // editing name/color, now the single entry point for every motion-
-    // track setting. Only two things remain here: the name button
-    // itself and the Rec (record-arm) checkbox, exactly as asked. The
-    // rec-activity dot/readout stays too, but deliberately as a passive
-    // STATUS indicator (not a setting or a button the user interacts
-    // with) — it's the only way to see live capture is actually
-    // happening DURING a recording pass without opening the modal.
+    // enable." Everything that used to live here except name/Rec/
+    // Enabled has moved into openTrackEditModal()'s motion-only fields
+    // section below — opened by the SAME track-name button that
+    // already opened it for editing name/color.
+    //
+    // "Remove the 'Collapsed (shorter lane)' checkbox, and move the
+    // 'Enabled' checkbox from the modal back to the track, next to
+    // 'Rec'." Enabled is back here, right next to Rec, exactly as
+    // asked (it previously lived here too, before an earlier round
+    // moved it into the modal along with everything else — now
+    // deliberately un-done for just this one control). The
+    // collapse/expand feature itself (isCollapsed()/toggleCollapsed())
+    // is UNCHANGED — collapsed is still the default state for any
+    // track id not in expandedTracks — there's simply no UI control
+    // anywhere to toggle it right now (the modal's checkbox was
+    // removed, not replaced). The rec-activity dot/readout stays too,
+    // deliberately as a passive STATUS indicator (not a setting or a
+    // button the user interacts with) — it's the only way to see live
+    // capture is actually happening DURING a recording pass without
+    // opening the modal.
     head.innerHTML = `
       <div class="row">
         <button class="track-name-trigger" data-action="edit-track" title="Edit name, color, and every other setting for this track">
@@ -1407,6 +1415,14 @@ const Timeline = (() => {
       </div>
       <div class="row">
         <label style="font-size:11px" title="Record-arm: include this track in the next recording pass (requires a MIDI binding too)"><input type="checkbox" data-field="armed" ${track.armed ? 'checked' : ''}/> Rec</label>
+        <!-- "Enabled: stream this track's automation to the motors
+             during playback/recording (unchecked = held/skipped)."
+             Presentation-only flip of the underlying 'muted' field
+             (checked = !muted) — the field/WS-protocol/server logic
+             are all unchanged and still speak 'muted' everywhere else
+             in the codebase; see this same reasoning in the (removed)
+             modal checkbox's old comment history. -->
+        <label style="font-size:11px" title="Enabled: stream this track's automation to the motors during playback/recording (unchecked = held/skipped)"><input type="checkbox" data-field="enabled" ${!track.muted ? 'checked' : ''}/> Enabled</label>
         <!-- Real-time recording-activity feedback: shows live whether
              CAPTURE is actually happening for THIS track right now,
              beyond just watching the curve line appear on the canvas
@@ -1438,6 +1454,18 @@ const Timeline = (() => {
       // round-trip in it at all.
       Ws.send({ type: 'set_track_flags', trackId: track.id, armed: track.armed });
       onChange('motion', track.id, { armed: track.armed });
+    });
+    head.querySelector('[data-field="enabled"]').addEventListener('change', (e) => {
+      track.muted = !e.target.checked;
+      // WS-first, same architecture as armed above — mute also matters
+      // DURING an active recording pass (gates capture + live serial
+      // output), so no stop/restart of the pass is needed for this to
+      // take effect. Also refreshes the modal's own (now-removed-but-
+      // formerly-shared) state if it happens to be open for this same
+      // track from some other code path — harmless no-op otherwise.
+      Ws.send({ type: 'set_track_flags', trackId: track.id, muted: track.muted });
+      onChange('motion', track.id, { muted: track.muted });
+      refreshTrackEditModal(track.id);
     });
 
     const lane = document.createElement('div');
@@ -1820,14 +1848,6 @@ const Timeline = (() => {
     const motionExtra = document.getElementById('teMotionExtra');
     motionExtra.style.display = kind === 'motion' ? '' : 'none';
     if (kind === 'motion') {
-      document.getElementById('teCollapsed').checked = isCollapsed(track.id);
-      // Inverted display, same reasoning as the old inline checkbox's
-      // own comment (now removed from the track head): "Enabled"
-      // checked means "streaming to the motors" — the natural framing
-      // for a hardware-output automation track — while the underlying
-      // `muted` field/WS protocol/server logic are all UNCHANGED and
-      // still speak `muted` everywhere else in the codebase.
-      document.getElementById('teEnabled').checked = !track.muted;
       document.getElementById('teMin').value = track.min;
       document.getElementById('teMax').value = track.max;
       const bindingText = track.midiBinding
@@ -1850,18 +1870,6 @@ const Timeline = (() => {
       // same pattern openClipInfoModal() already uses, so re-opening
       // for a DIFFERENT track doesn't stack listeners against the
       // previous track's closure.
-      document.getElementById('teCollapsed').onchange = (e) => {
-        if (e.target.checked !== isCollapsed(track.id)) toggleCollapsed(track.id);
-      };
-      document.getElementById('teEnabled').onchange = (e) => {
-        track.muted = !e.target.checked;
-        // WS-first, same architecture as armed (see renderMotionTrack's
-        // own 'armed' handler) — mute also matters DURING an active
-        // recording pass (gates capture + live serial output), so no
-        // stop/restart of the pass is needed for this to take effect.
-        Ws.send({ type: 'set_track_flags', trackId: track.id, muted: track.muted });
-        onChange('motion', track.id, { muted: track.muted });
-      };
       document.getElementById('teMin').onchange = (e) => {
         track.min = Number(e.target.value);
         onChange('motion', track.id, { min: track.min });
@@ -1915,12 +1923,17 @@ const Timeline = (() => {
   // outside the track-row DOM that render() rebuilds. No-ops harmlessly
   // if the modal isn't currently open for a motion track (e.g. the user
   // already closed it, or a DIFFERENT track's learn just completed).
+  //
+  // "Move the 'Enabled' checkbox from the modal back to the track" --
+  // Enabled no longer needs a refresh HERE: it lives on the track head
+  // now, which render() already rebuilds fresh from track.muted on
+  // every call (see renderMotionTrack() above), so there's nothing
+  // left in this modal that depends on `muted` except the binding
+  // text below (Learn MIDI binding, unrelated to Enabled).
   function refreshTrackEditModal(trackId) {
     if (currentEditingTrackKind !== 'motion' || currentEditingTrackId !== trackId) return;
     const track = (project.motionTracks || []).find((t) => t.id === trackId);
     if (!track) return;
-    const enabledEl = document.getElementById('teEnabled');
-    if (enabledEl) enabledEl.checked = !track.muted;
     const bindingText = track.midiBinding
       ? `${track.midiBinding.device} ch${track.midiBinding.channel} CC${track.midiBinding.controller}`
       : '(unbound)';

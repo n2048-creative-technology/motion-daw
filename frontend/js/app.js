@@ -1548,11 +1548,12 @@
       track.armed = msg.armed;
       track.muted = msg.muted;
       Timeline.render();
-      // Same reasoning as the midi_learned refresh just below: the
-      // Enabled checkbox now lives inside the track-edit modal, outside
-      // the track-row DOM render() rebuilds, so a flag change from
-      // ANOTHER connected client needs this explicit nudge to show up
-      // if this client currently has the modal open for that track.
+      // render() above already refreshes the Enabled checkbox for free
+      // now that it lives back on the track head (see "move the
+      // Enabled checkbox from the modal back to the track") -- this
+      // call is now only relevant if some OTHER field in the modal
+      // ever depends on muted/armed in the future; kept as a harmless
+      // no-op today rather than special-cased away.
       Timeline.refreshTrackEditModal(msg.trackId);
     });
     Ws.on('midi_learned', (msg) => {

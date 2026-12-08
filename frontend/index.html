@@ -161,9 +161,18 @@
            rec enable." This whole section is MOTION-TRACK-ONLY (hidden
            for audio tracks — see openTrackEditModal()'s kind==='motion'
            check) and holds every control that used to live inline on
-           a motion track's head: reorder, collapse, Enabled, min/max
-           range, Learn MIDI + current binding, hardware target
-           (node/axis), and Delete track. -->
+           a motion track's head: reorder, min/max range, Learn MIDI +
+           current binding, hardware target (node/axis), and Delete
+           track.
+
+           "Remove the 'Collapsed (shorter lane)' checkbox, and move
+           the 'Enabled' checkbox from the modal back to the track,
+           next to 'Rec'" -- Collapsed is gone entirely (see
+           timeline.js's openTrackEditModal()/toggleCollapsed() — the
+           collapse/expand feature itself is untouched, there's just
+           no UI control for it left anywhere right now); Enabled
+           moved back to the track head (see renderMotionTrack() in
+           timeline.js), next to the Rec checkbox it now sits beside. -->
       <div id="teMotionExtra" style="display:none">
         <div class="row" style="justify-content:space-between">
           <span style="font-size:12px;color:var(--text-dim)">Track order</span>
@@ -172,13 +181,6 @@
             <button id="teMoveDown" class="reorder-btn" title="Move track down">▼</button>
           </span>
         </div>
-        <label title="Collapse this track's lane to a shorter row (just the curve, no extra vertical space) — purely a display preference, has no effect on playback/recording"><input type="checkbox" id="teCollapsed" /> Collapsed (shorter lane)</label>
-        <!-- "The mute checkbox makes no sense on an automation track,
-             rename it to Enabled if the goal is to stream data to the
-             motors while playing or recording." Presentation-only flip
-             — see timeline.js's openTrackEditModal() for why this
-             still writes the underlying `muted` field, inverted. -->
-        <label title="Enabled: stream this track's automation to the motors during playback/recording (unchecked = held/skipped)"><input type="checkbox" id="teEnabled" /> Enabled</label>
         <div class="row">
           <label style="flex:1">Min <input id="teMin" type="number" style="width:100%" /></label>
           <label style="flex:1">Max <input id="teMax" type="number" style="width:100%" /></label>

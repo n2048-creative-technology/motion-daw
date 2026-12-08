@@ -3868,3 +3868,37 @@ position reset between each.
 Pure frontend change — no production restart needed, confirmed live.
 No project data was touched this round (only scroll/zoom view state,
 nothing persisted).
+
+## Enabled checkbox moved back to the track head, Collapsed removed
+
+"Remove the 'Collapsed (shorter lane)' checkbox, and move the
+'Enabled' checkbox from the modal back to the track, next to 'Rec'."
+
+Partial reversal of the earlier "move everything into the modal"
+round: Enabled is back inline on a motion track's head, right next to
+Rec (`data-field="enabled"`, same presentation-only inversion of the
+underlying `muted` field as before — checked = !muted, field/WS-
+protocol/server logic unchanged). Collapsed is gone entirely, with no
+replacement UI anywhere — the collapse/expand FEATURE itself
+(`isCollapsed()`/`toggleCollapsed()`/the collapsed-lane-height boost)
+is completely unchanged under the hood; every track id not yet
+explicitly expanded still renders collapsed by default exactly as
+before. There's simply no checkbox left to toggle it from right now.
+
+The modal (`#teMotionExtra`) keeps everything else it already had:
+reorder, min/max, Learn MIDI + binding, hardware target, Delete track
+— only Collapsed and Enabled moved/were removed.
+
+**Verified** via real browser automation: confirmed the track head
+now shows exactly "Rec" then "Enabled" as its two labels (in that
+order), confirmed the modal has neither a Collapsed nor an Enabled
+checkbox left (searched its full text content, not just element ids),
+confirmed clicking the head's Enabled checkbox toggles and persists
+`muted` correctly in both directions (checked server-side after each
+click), confirmed audio tracks' modal is completely unaffected
+(still just name/color), and confirmed a motion track's lane still
+renders at its default collapsed height with no UI regression.
+
+Pure frontend change — no production restart needed, confirmed live.
+No project data was touched this round (toggled Enabled twice during
+verification, restored to the known baseline both times).
