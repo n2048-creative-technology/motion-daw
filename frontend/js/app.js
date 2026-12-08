@@ -1405,8 +1405,8 @@
     // Another connected client (or this one, echoed back) changed a
     // track's armed/muted flag via set_track_flags. Reflect it into
     // THIS client's local project.motionTracks + re-render so two open
-    // tabs on the same project never show divergent Rec/Mute checkbox
-    // state — see README "Multiple browser tabs" verification. The
+    // tabs on the same project never show divergent Rec/Enabled
+    // checkbox state — see README "Multiple browser tabs" verification. The
     // server's transport.trackFlags is the single shared source this
     // broadcast mirrors; this handler just keeps each browser's local
     // copy in sync with it, it does not participate in the arm decision

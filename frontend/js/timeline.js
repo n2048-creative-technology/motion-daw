@@ -1327,7 +1327,19 @@ const Timeline = (() => {
       </div>
       <div class="row">
         <label style="font-size:11px" title="Record-arm: include this track in the next recording pass (requires a MIDI binding too)"><input type="checkbox" data-field="armed" ${track.armed ? 'checked' : ''}/> Rec</label>
-        <label style="font-size:11px" title="Mute: skip this track in serial hardware output + live mixer during playback"><input type="checkbox" data-field="muted" ${track.muted ? 'checked' : ''}/> Mute</label>
+        <!-- "The mute checkbox makes no sense on an automation track,
+             rename it to Enabled if the goal is to stream data to the
+             motors while playing or recording." Presentation-only flip:
+             the underlying data model/WS protocol/server logic all
+             still speak 'muted' (every consumer -- computeMoveCommands,
+             handleIncomingMidiCc's capture gate, trackFlags, etc. --
+             is unchanged), but THIS checkbox now reads/writes it
+             inverted so "Enabled" checked means "streaming to the
+             motors" (the natural framing for a hardware-output
+             automation track), not "Mute" checked meaning "silenced"
+             (a mixing-desk/audio framing that doesn't map onto motor
+             control). -->
+        <label style="font-size:11px" title="Enabled: stream this track's automation to the motors during playback/recording (unchecked = held/skipped, same underlying mute gate as before)"><input type="checkbox" data-field="enabled" ${track.muted ? '' : 'checked'}/> Enabled</label>
         <!-- Real-time recording-activity feedback: shows live whether
              CAPTURE is actually happening for THIS track right now,
              beyond just watching the curve line appear on the canvas
@@ -1387,8 +1399,12 @@ const Timeline = (() => {
       Ws.send({ type: 'set_track_flags', trackId: track.id, armed: track.armed });
       onChange('motion', track.id, { armed: track.armed });
     });
-    head.querySelector('[data-field="muted"]').addEventListener('change', (e) => {
-      track.muted = e.target.checked;
+    head.querySelector('[data-field="enabled"]').addEventListener('change', (e) => {
+      // Inverted: "Enabled" checked -> muted = false. See this
+      // checkbox's own HTML-comment above for why the display sense
+      // was flipped while the underlying `muted` field/protocol stays
+      // exactly as-is.
+      track.muted = !e.target.checked;
       // Same WS-first pattern as armed above — see that handler's
       // comment. Mute additionally matters DURING an active recording
       // pass (gates capture + live serial output), not just at

@@ -3361,3 +3361,40 @@ Required a production restart (server-side `arm_record`/PATCH changes
 for bug 1) — confirmed both HTTP/HTTPS back up and the now-cleaned
 project data intact afterward.
 
+## Motion track "Mute" renamed to "Enabled"
+
+"The mute checkbox makes no sense on an automation track, rename it to
+Enabled if the goal is to stream data to the motors while playing or
+recording. (I prefer that.)"
+
+Presentation-only flip in `timeline.js`'s `renderMotionTrack()`: the
+underlying data model, WS protocol, and every server-side consumer
+(`computeMoveCommands`'s hardware-output gate, `handleIncomingMidiCc`'s
+capture gate, `transport.trackFlags`, the `set_track_flags`/
+`track_flags` WS messages, the `muted` field in every saved project
+JSON) are completely unchanged — all of that still speaks `muted`,
+avoiding any risk to the data model, migrations, or the WS protocol
+for what is purely a UI labeling/sense change.
+
+Only the checkbox itself changed: labeled "Enabled" instead of "Mute",
+and its checked state is now the INVERSE of `track.muted` (checked =
+streaming to the motors, unchecked = held/skipped) — the natural
+framing for a hardware-output automation track, versus "Mute" checked
+meaning "silenced," which is a mixing-desk/audio framing that doesn't
+map cleanly onto motor control. The change handler inverts back
+(`track.muted = !e.target.checked`) before sending the exact same
+`set_track_flags`/PATCH calls as before.
+
+**Verified**: toggled the checkbox off — confirmed `track.muted`
+flipped to `true` both locally and on a fresh server-side GET; toggled
+it back on — confirmed `muted` returned to `false`. Also confirmed via
+screenshot that the track head now reads "Rec" / "Enabled" (not
+"Mute"), checked by default on an unmuted track.
+
+Pure frontend change — no production restart needed, confirmed live
+via `curl` against the deployed JS, project data unaffected (this was
+also used as an opportunity to reset a track's `muted` flag that had
+been left `true` by earlier session testing, confirmed now `false`
+along with its full 61-point curve on both the test server and
+production).
+
