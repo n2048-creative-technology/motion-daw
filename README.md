@@ -3398,3 +3398,67 @@ been left `true` by earlier session testing, confirmed now `false`
 along with its full 61-point curve on both the test server and
 production).
 
+## Export/Import a project as a single downloadable file
+
+"In the project section, add an option to Export and Download the
+project as a project file, in a format that can later be imported."
+
+**Format**: one self-contained JSON bundle, deliberately NOT a zip (no
+new dependency, round-trips through plain `JSON.parse`/`stringify`):
+`{ kind: 'web-daw-project-export', version: 1, exportedAt, project:
+<full project doc>, audioFiles: { '<fileName>': '<base64>', ... } }`.
+Every audio file referenced by any track or clip is read off disk and
+embedded inline as base64 — the exported file is completely
+self-contained, no separate audio files to keep track of or lose.
+
+**Backend** (`project-store.js`): `exportProjectBundle(id)` collects
+every distinct `fileName` across `audioTracks[].fileName` (legacy) and
+`audioTracks[].clips[].fileName` into one de-duplicated set before
+reading/encoding, so a file referenced from more than one place is
+only read once. A referenced file that's already missing on disk is
+silently skipped rather than failing the whole export.
+`importProjectBundle(bundle)` validates `kind`/`version` first (clear
+error instead of a confusing deep failure on a bad file), then ALWAYS
+creates a brand-new project — a fresh id, fresh `createdAt`/
+`updatedAt` — never overwrites anything by the bundle's original id,
+same safe-by-default posture as "New Project". Every audio file also
+gets a fresh UUID-prefixed name on import (two different projects'
+clips must never share one on-disk file, same invariant
+`duplicateClip()` already enforces), with every `fileName`/`filePath`
+reference across every track/clip rewritten to match.
+
+**Routes**: `GET /api/projects/:id/export` (returns the bundle with
+`Content-Disposition: attachment` for a sensible downloaded filename)
+and `POST /api/projects/import` (multipart file upload via the
+existing `multer` instance — NOT `express.json()`'s 2mb body limit,
+which an embedded-audio bundle can easily exceed).
+
+**Frontend**: new "⬇ Export project" / "⬆ Import project" buttons in
+the Project modal. Export fetches the bundle as a `Blob` and triggers
+a real save-as download via a throwaway `<a download>` element —
+deliberately not `window.open()`/`location.href`, which would just
+show raw JSON in a tab instead of actually saving a file. Import opens
+a hidden file `<input>`, uploads the selected file, and on success
+refreshes the project list and loads the newly-created project
+automatically — same flow as clicking "New".
+
+**Verified** at every layer: (1) direct API export — confirmed correct
+`Content-Disposition` filename, correct `kind`/`version`, all 3 audio
+files embedded, exact clip/curve counts matching the known project
+baseline; (2) direct API import of that exact bundle — new project id
+(never the original), all audio/motion data round-tripped exactly,
+and the re-encoded audio file confirmed BYTE-IDENTICAL to the
+original via direct comparison; (3) deleted the imported copy and
+confirmed the original project's own audio file was completely
+unaffected (fully independent on-disk copies, not a shared reference);
+(4) the real UI buttons end-to-end — clicked "Export project" in an
+actual headless browser, captured the real browser download, parsed
+it back and confirmed its contents; then fed that exact downloaded
+file through the real file-picker input and confirmed the app
+auto-loaded a freshly-imported project with all 3 audio tracks and
+all 5 motion tracks' curves intact.
+
+Required a production restart (new backend routes) — confirmed both
+HTTP/HTTPS back up, project data untouched, and the export route
+returning 200 live.
+

@@ -239,6 +239,7 @@
     recordingPass = {};
     capturedSamples = {};
     el('btnDeleteProject').disabled = false;
+    el('btnExportProject').disabled = false;
     await refreshSnapshotStatus();
     try {
       localStorage.setItem(LAST_OPEN_PROJECT_KEY, id);
@@ -281,6 +282,57 @@
     await refreshProjectList();
     await refreshPlaybackServiceProjectList();
     await loadProject(doc.id);
+  }
+
+  // "Add an option to Export and Download the project as a project
+  // file, in a format that can later be imported" -- fetches the
+  // self-contained bundle (project JSON + every referenced audio file's
+  // bytes, base64-embedded -- see server/project-store.js's
+  // exportProjectBundle()) as a Blob and triggers a real browser
+  // download via a throwaway <a download> element. Deliberately NOT
+  // `window.open(url)` or setting location.href directly: both would
+  // either navigate the tab away or just show raw JSON in a new tab
+  // instead of actually saving a file, since there's no
+  // Content-Disposition-respecting default for a same-origin fetch()
+  // response -- the Blob+anchor dance is the standard way to force an
+  // actual save-as download from JS. The filename comes from the
+  // server's Content-Disposition header when present (falls back to a
+  // generic name using the live project's own name otherwise, so the
+  // download is still sensibly named even if that header were ever
+  // stripped by an intermediary).
+  async function exportCurrentProject() {
+    if (!project) return;
+    try {
+      const blob = await Api.exportProject(project.id);
+      const safeName = project.name.replace(/[^a-z0-9_-]+/gi, '_');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${safeName}.webdaw.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(a.href);
+    } catch (e) {
+      alert('Export failed: ' + e.message);
+    }
+  }
+
+  // Import side of the same feature: accepts the exact file
+  // exportCurrentProject() produced (or one from another machine/
+  // session -- the bundle is fully self-contained) and always creates
+  // a BRAND-NEW project, same posture as "New Project" -- see
+  // importProjectBundle()'s own comment in project-store.js for why
+  // this deliberately never overwrites an existing project by the
+  // bundle's original id.
+  async function importProjectFile(file) {
+    try {
+      const doc = await Api.importProject(file);
+      await refreshProjectList();
+      await refreshPlaybackServiceProjectList();
+      await loadProject(doc.id);
+    } catch (e) {
+      alert('Import failed: ' + e.message);
+    }
   }
 
   async function saveProject() {
@@ -341,6 +393,7 @@
     el('projectStatus').textContent = 'project deleted';
     el('btnRevertProject').disabled = true;
     el('btnDeleteProject').disabled = true;
+    el('btnExportProject').disabled = true;
     Timeline.setProject(null);
     Timeline.render();
     Mixer.render({ audioTracks: [], motionTracks: [] });
@@ -1289,6 +1342,14 @@
     el('btnSaveProject').addEventListener('click', saveProject);
     el('btnRevertProject').addEventListener('click', revertProject);
     el('btnDeleteProject').addEventListener('click', deleteCurrentProject);
+    el('btnExportProject').addEventListener('click', exportCurrentProject);
+    el('btnImportProject').addEventListener('click', () => el('importProjectInput').click());
+    el('importProjectInput').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      e.target.value = ''; // allow re-importing the same file again without a reselect-no-op
+      if (!file) return;
+      await importProjectFile(file);
+    });
     el('projectSelect').addEventListener('change', (e) => { if (e.target.value) loadProject(e.target.value); });
 
     el('btnAddAudioTrack').addEventListener('click', () => {

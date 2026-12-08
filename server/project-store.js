@@ -597,6 +597,101 @@ function findAudioTrack(doc, trackId) {
   return t;
 }
 
+// ---------------------------------------------------------------------------
+// Project export/import ("add an option to Export and Download the project
+// as a project file, in a format that can later be imported") -- a single
+// self-contained JSON bundle: the full project doc (unchanged, same shape
+// as any saved project) PLUS every referenced audio file's bytes, base64-
+// encoded inline. Deliberately NOT a zip -- no new dependency needed, the
+// whole thing round-trips through plain JSON.parse/stringify, and the
+// browser-side Blob/download path is identical to every other JSON
+// response this app already produces. The only real cost (base64 is
+// ~33% larger than raw binary) is acceptable for occasional project
+// export/backup/transfer, not a hot path.
+//
+// Bundle shape: { kind: 'web-daw-project-export', version: 1, project:
+// <full doc>, audioFiles: { '<fileName>': '<base64>', ... } }. kind/
+// version let importProjectBundle() reject anything that isn't actually
+// one of these (or a future incompatible version) with a clear error
+// instead of a confusing JSON.parse/schema failure deep inside project
+// reconstruction.
+function exportProjectBundle(id) {
+  const doc = loadProject(id);
+  if (!doc) throw new Error('project not found');
+  const dir = projectAudioDir(id);
+  const audioFiles = {};
+  const fileNames = new Set();
+  for (const track of doc.audioTracks || []) {
+    if (track.fileName) fileNames.add(track.fileName);
+    for (const clip of track.clips || []) {
+      if (clip.fileName) fileNames.add(clip.fileName);
+    }
+  }
+  for (const fileName of fileNames) {
+    const filePath = path.join(dir, fileName);
+    if (fs.existsSync(filePath)) {
+      audioFiles[fileName] = fs.readFileSync(filePath).toString('base64');
+    }
+  }
+  return {
+    kind: 'web-daw-project-export',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    project: doc,
+    audioFiles,
+  };
+}
+
+// Imports a previously-exported bundle as a brand-new project (NEW id,
+// NEVER overwrites an existing project by the bundle's original id --
+// import should always be a safe, additive operation). Every audio FILE
+// gets a freshly generated name too (two different projects' clips must
+// never share one on-disk file), with old-fileName -> new-fileName
+// substituted through every audioTrack.fileName/filePath and every
+// clip's fileName/filePath so the re-pointed project doc is internally
+// consistent.
+function importProjectBundle(bundle) {
+  if (!bundle || bundle.kind !== 'web-daw-project-export') {
+    throw new Error('not a valid project export file');
+  }
+  if (bundle.version !== 1) {
+    throw new Error('unsupported export version: ' + bundle.version);
+  }
+  if (!bundle.project) throw new Error('export file is missing its project data');
+
+  const newId = uuidv4();
+  const now = new Date().toISOString();
+  const doc = JSON.parse(JSON.stringify(bundle.project));
+  doc.id = newId;
+  doc.createdAt = now;
+  doc.updatedAt = now;
+
+  const dir = projectAudioDir(newId);
+  const renameMap = new Map();
+  const audioFiles = bundle.audioFiles || {};
+  for (const [oldFileName, base64Data] of Object.entries(audioFiles)) {
+    const newFileName = uuidv4() + '-' + oldFileName.replace(/^[0-9a-f-]{36}-/i, '');
+    fs.writeFileSync(path.join(dir, newFileName), Buffer.from(base64Data, 'base64'));
+    renameMap.set(oldFileName, newFileName);
+  }
+  for (const track of doc.audioTracks || []) {
+    if (track.fileName && renameMap.has(track.fileName)) {
+      const newName = renameMap.get(track.fileName);
+      track.fileName = newName;
+      track.filePath = newName;
+    }
+    for (const clip of track.clips || []) {
+      if (clip.fileName && renameMap.has(clip.fileName)) {
+        const newName = renameMap.get(clip.fileName);
+        clip.fileName = newName;
+        clip.filePath = newName;
+      }
+    }
+  }
+  saveProject(doc);
+  return doc;
+}
+
 module.exports = {
   DATA_DIR,
   AUDIO_DIR,
@@ -624,5 +719,7 @@ module.exports = {
   addMotionTrack,
   findMotionTrack,
   findAudioTrack,
+  exportProjectBundle,
+  importProjectBundle,
   MOTION_TRACK_LIMIT,
 };

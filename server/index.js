@@ -84,6 +84,26 @@ app.get('/api/projects/:id', (req, res) => {
   res.json(doc);
 });
 
+// "Add an option to Export and Download the project as a project file,
+// in a format that can later be imported" -- returns the self-contained
+// JSON bundle built by exportProjectBundle() (see its own header comment
+// in project-store.js for the full format writeup) with
+// Content-Disposition set so a plain browser fetch+Blob download (no
+// extra UI chrome needed beyond a button) saves it with a sensible
+// filename, same pattern the existing CSV export route below already
+// uses for its own download-naming.
+app.get('/api/projects/:id/export', (req, res) => {
+  try {
+    const bundle = store.exportProjectBundle(req.params.id);
+    if (!bundle) return res.status(404).json({ error: 'not found' });
+    const safeName = (bundle.project.name || 'project').replace(/[^a-z0-9_-]+/gi, '_');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}.webdaw.json"`);
+    res.json(bundle);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
 app.put('/api/projects/:id', (req, res) => {
   const existing = store.loadProject(req.params.id);
   if (!existing) return res.status(404).json({ error: 'not found' });
@@ -142,6 +162,30 @@ app.post('/api/projects/:id/revert', (req, res) => {
 // ---- Audio tracks ----
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 500 * 1024 * 1024 } });
+
+// "In a format that can later be imported" -- accepts the exported
+// bundle as a FILE upload (via the same multer instance used for audio
+// files, not express.json()'s small 2mb body limit above -- an exported
+// bundle with embedded base64 audio can easily exceed that for anything
+// beyond a trivial project). Always creates a brand-new project (see
+// importProjectBundle()'s own comment for why this is never an
+// overwrite); the frontend re-reads the project list afterward to pick
+// it up, same as after "New Project".
+app.post('/api/projects/import', upload.single('file'), (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'no file uploaded' });
+    let bundle;
+    try {
+      bundle = JSON.parse(req.file.buffer.toString('utf8'));
+    } catch (e) {
+      return res.status(400).json({ error: 'not a valid project export file (not JSON)' });
+    }
+    const doc = store.importProjectBundle(bundle);
+    res.json(doc);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
 
 app.post('/api/projects/:id/audio-tracks', upload.single('file'), (req, res) => {
   const doc = store.loadProject(req.params.id);

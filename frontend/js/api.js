@@ -19,6 +19,29 @@ const Api = {
   },
   deleteProject(id) { return this._json(`/api/projects/${id}`, { method: 'DELETE' }); },
 
+  // "Export and Download the project as a project file, in a format
+  // that can later be imported" -- export is NOT run through _json()
+  // above (which assumes a JSON *body*, not a file download): fetch the
+  // raw Response so app.js can read it as a Blob for the actual
+  // save-to-disk step. Import goes through a real multipart file upload
+  // (same FormData pattern as addClip/addAudioTrack below) rather than
+  // a JSON body, since an exported bundle with embedded base64 audio
+  // can be well beyond express.json()'s small body-size limit.
+  async exportProject(id) {
+    const res = await fetch(`/api/projects/${id}/export`);
+    if (!res.ok) {
+      const text = await res.text();
+      let data; try { data = JSON.parse(text); } catch (e) { data = {}; }
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return res.blob();
+  },
+  importProject(file) {
+    const fd = new FormData();
+    fd.append('file', file);
+    return this._json('/api/projects/import', { method: 'POST', body: fd });
+  },
+
   getLimits() { return this._json('/api/limits'); },
 
   saveSnapshot(id) { return this._json(`/api/projects/${id}/snapshot`, { method: 'POST' }); },

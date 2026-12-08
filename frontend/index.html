@@ -59,6 +59,16 @@
       <button id="btnSaveProject" title="Create a named snapshot of the current (already-autosaved) state">Save (snapshot)</button>
       <button id="btnRevertProject" title="Revert live project to the last saved snapshot" disabled>Revert to snapshot</button>
       <button id="btnDeleteProject" title="Permanently delete the currently loaded project" disabled>Delete project</button>
+      <!-- "Add an option to Export and Download the project as a project
+           file, in a format that can later be imported." Export produces
+           one self-contained .webdaw.json (full project + every
+           referenced audio file's bytes, base64-embedded) via a real
+           browser download (anchor + Blob, not just opening the URL --
+           see app.js's exportCurrentProject() for why). Import re-opens
+           that exact file as a brand-new project (never overwrites). -->
+      <button id="btnExportProject" title="Download the current project (including its audio files) as a single file you can later re-import" disabled>⬇ Export project</button>
+      <button id="btnImportProject" title="Import a previously-exported .webdaw.json project file">⬆ Import project</button>
+      <input id="importProjectInput" type="file" accept=".json,application/json" style="display:none" />
       <span id="projectStatus" class="status-text"></span>
     </div>
   </div>
