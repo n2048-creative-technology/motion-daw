@@ -198,8 +198,60 @@ function createProject(name) {
 function loadProject(id) {
   const p = projectPath(id);
   if (!fs.existsSync(p)) return null;
-  return JSON.parse(fs.readFileSync(p, 'utf8'));
+  const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
+  migrateAudioTracksToClips(doc);
+  return doc;
 }
+
+// ---------------------------------------------------------------------------
+// Audio clips migration: "I want to be able to move the waveforms to
+// specific starting points, and since every audio track corresponds to a
+// specific hardware audio output channel, I also want to be able to place
+// more than one file (segment) of audio on any single audio track."
+//
+// Changes the audio-track model from ONE file per track (the old
+// track.fileName/filePath, always implicitly starting at t=0) to a
+// `track.clips` array: [{id, fileName, filePath, startTime}], any number
+// of clips per track, each independently positioned in time and
+// independently movable/deletable. The track itself stays the "hardware
+// output channel" (mirrors a real hardware output's identity — a fixed
+// physical destination you can drop multiple segments onto over time),
+// while a clip is one specific audio segment placed on it.
+//
+// BACKWARD COMPATIBILITY: every project written before this change has
+// track.fileName/track.filePath and NO track.clips. Rather than a one-time
+// destructive migration script (risky — a bug there could silently lose
+// every existing project's audio), this runs IDEMPOTENTLY on every
+// loadProject() call: if a track has no `clips` array yet, one is
+// synthesized from its existing fileName/filePath as a single clip at
+// startTime:0 (i.e. exactly reproducing today's "always starts at t=0,
+// one file per track" behavior for any pre-existing track) — then saved
+// back so the migration only actually touches disk once per track, not
+// on every single load. track.fileName/filePath themselves are left in
+// place afterward (not deleted) as a redundant legacy reference — cheap
+// insurance in case anything downstream still reads them directly during
+// the transition, and they're simply ignored once `clips` exists (see
+// server/index.js's /audio-tracks/:trackId/replace route comment for the
+// one remaining place that still writes them, for the same reason).
+function migrateAudioTracksToClips(doc) {
+  if (!doc || !Array.isArray(doc.audioTracks)) return;
+  let changed = false;
+  for (const track of doc.audioTracks) {
+    if (Array.isArray(track.clips)) continue; // already migrated
+    track.clips = [];
+    if (track.fileName) {
+      track.clips.push({
+        id: uuidv4(),
+        fileName: track.fileName,
+        filePath: track.filePath || track.fileName,
+        startTime: 0,
+      });
+    }
+    changed = true;
+  }
+  if (changed) saveProject(doc);
+}
+
 
 function saveProject(doc) {
   doc.updatedAt = new Date().toISOString();
@@ -276,8 +328,16 @@ function addAudioTrack(doc, { name, color, fileName }) {
     id: uuidv4(),
     name: name || `Audio ${doc.audioTracks.length + 1}`,
     color: color || '#4e9af1',
+    // Legacy single-file fields — kept populated for backward
+    // compatibility (see migrateAudioTracksToClips()'s header comment)
+    // but no longer what playback/rendering actually reads; `clips` is
+    // now the canonical source. A brand-new track created straight into
+    // the clips world is seeded with ONE clip at startTime:0 if a file
+    // was provided at creation time (matches the old "upload on add"
+    // flow exactly, just expressed as a clip instead of track.fileName).
     fileName: fileName || null,
     filePath: fileName || null,
+    clips: fileName ? [{ id: uuidv4(), fileName, filePath: fileName, startTime: 0 }] : [],
     markers: [],
     muted: false, // per-track mute, excludes this track's buffer from Web Audio playback
     // "allow pinning an audio [track] to stay visible when scrolling" —
@@ -295,6 +355,65 @@ function addAudioTrack(doc, { name, color, fileName }) {
   return track;
 }
 
+// "I want to be able to place more than one file (segment) of audio on
+// any single audio track" — adds one clip to a track's clips[] at the
+// given startTime (default 0 if omitted). Multiple clips on the same
+// track are independent: no automatic overlap prevention (matches this
+// app's existing "minimal but correct" scope elsewhere — e.g. motion
+// points can already be placed anywhere without a same-time collision
+// check) — overlapping clips on one track is left as the user's call,
+// same as a real multitrack DAW lets you do before you notice and fix
+// it yourself.
+function addClip(doc, trackId, { fileName, filePath, startTime }) {
+  const track = doc.audioTracks.find((t) => t.id === trackId);
+  if (!track) throw new Error('track not found');
+  if (!Array.isArray(track.clips)) track.clips = [];
+  const clip = {
+    id: uuidv4(),
+    fileName,
+    filePath: filePath || fileName,
+    startTime: typeof startTime === 'number' ? Math.max(0, startTime) : 0,
+  };
+  track.clips.push(clip);
+  return clip;
+}
+
+// "I want to be able to move the waveforms to specific starting points" —
+// repositions (or otherwise patches) one existing clip. Only `startTime`
+// is expected to change in the common case (dragging a clip block left/
+// right in the timeline UI), but fileName/filePath are accepted too for
+// symmetry/completeness (e.g. a future "replace just this clip's audio"
+// action could reuse this same route without needing a new one).
+function updateClip(doc, trackId, clipId, patch) {
+  const track = doc.audioTracks.find((t) => t.id === trackId);
+  if (!track) throw new Error('track not found');
+  const clip = (track.clips || []).find((c) => c.id === clipId);
+  if (!clip) throw new Error('clip not found');
+  if (typeof patch.startTime === 'number') clip.startTime = Math.max(0, patch.startTime);
+  if (patch.fileName !== undefined) clip.fileName = patch.fileName;
+  if (patch.filePath !== undefined) clip.filePath = patch.filePath;
+  return clip;
+}
+
+// Deletes one clip from a track AND its backing audio file on disk, by
+// the SAME "best-effort, never block on it" posture as deleteAudioTrack
+// below — a missing/already-gone file doesn't prevent removing the clip
+// entry itself. Does not touch the track or its other clips.
+function deleteClip(doc, trackId, clipId) {
+  const track = doc.audioTracks.find((t) => t.id === trackId);
+  if (!track) throw new Error('track not found');
+  const clip = (track.clips || []).find((c) => c.id === clipId);
+  if (clip && clip.fileName) {
+    const filePath = path.join(projectAudioDir(doc.id), clip.fileName);
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    } catch (e) {
+      // non-fatal, see deleteAudioTrack's identical comment
+    }
+  }
+  track.clips = (track.clips || []).filter((c) => c.id !== clipId);
+}
+
 function replaceAudioTrackFile(doc, trackId, fileName) {
   const track = doc.audioTracks.find((t) => t.id === trackId);
   if (!track) throw new Error('track not found');
@@ -303,27 +422,34 @@ function replaceAudioTrackFile(doc, trackId, fileName) {
   return track;
 }
 
-// Deletes an audio track from the project doc AND its associated audio
-// file on disk (if any) — mirrors deleteMotionTrack below, extended with
-// the file-cleanup step motion tracks don't need (they have no backing
-// file). Safe to call even if the track has no file yet (added via the
-// "+ Audio track" button but never had audio uploaded) or if the file
-// somehow already doesn't exist — unlinkSync wrapped so a missing file
-// doesn't block removing the track entry itself. Does NOT touch other
-// tracks' files: each audio file on disk is named
-// "<trackId>-<originalFilename>" (see the upload routes in index.js),
-// so there's no risk of deleting a file another track still references.
+// Deletes an audio track from the project doc AND every one of its
+// clips' audio files on disk (if any) — mirrors deleteMotionTrack below,
+// extended with the file-cleanup step motion tracks don't need (they
+// have no backing file). Safe to call even if the track has no clips
+// yet (added via the "+ Audio track" button but never had audio
+// uploaded) or if a file somehow already doesn't exist — unlinkSync
+// wrapped so a missing file doesn't block removing the track entry
+// itself. Does NOT touch other tracks' files: each audio file on disk is
+// uniquely named (see the upload/addClip routes in index.js), so there's
+// no risk of deleting a file another track or clip still references.
 function deleteAudioTrack(doc, trackId) {
   const track = doc.audioTracks.find((t) => t.id === trackId);
-  if (track && track.fileName) {
-    const filePath = path.join(projectAudioDir(doc.id), track.fileName);
-    try {
-      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-    } catch (e) {
-      // Non-fatal — the track entry is still removed below even if the
-      // on-disk file couldn't be removed (e.g. permissions, already
-      // gone); matches deleteProject's own "best-effort file cleanup,
-      // never block on it" posture elsewhere in this file.
+  if (track) {
+    const filesToDelete = new Set();
+    if (track.fileName) filesToDelete.add(track.fileName); // legacy single-file field
+    for (const clip of track.clips || []) {
+      if (clip.fileName) filesToDelete.add(clip.fileName);
+    }
+    for (const fileName of filesToDelete) {
+      const filePath = path.join(projectAudioDir(doc.id), fileName);
+      try {
+        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      } catch (e) {
+        // Non-fatal — the track entry is still removed below even if the
+        // on-disk file couldn't be removed (e.g. permissions, already
+        // gone); matches deleteProject's own "best-effort file cleanup,
+        // never block on it" posture elsewhere in this file.
+      }
     }
   }
   doc.audioTracks = doc.audioTracks.filter((t) => t.id !== trackId);
@@ -414,6 +540,9 @@ module.exports = {
   addAudioTrack,
   replaceAudioTrackFile,
   deleteAudioTrack,
+  addClip,
+  updateClip,
+  deleteClip,
   reorderTracks,
   addMotionTrack,
   findMotionTrack,

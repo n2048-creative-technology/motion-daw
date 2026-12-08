@@ -270,6 +270,26 @@ select, input {
 .audio-track .track-lane { height: 90px; cursor: default; }
 .motion-track .track-lane { height: 110px; }
 
+/* Draggable overlay for repositioning a clip's startTime ("move the
+   waveforms to specific starting points") — sits ABOVE the shared lane
+   canvas (z-index higher than the canvas's implicit stacking), one per
+   clip, positioned/sized to exactly cover that clip's own drawn
+   waveform region. touch-action:none for the same reason as
+   .track-lane canvas above: the clip-drag gesture is implemented
+   manually (see timeline.js's clipDragMoveTo()) and must not compete
+   with the browser's native touch-scroll. A subtle hover highlight (no
+   visible border normally, so it doesn't visually compete with the
+   waveform itself) signals it's interactive without adding clutter. */
+.clip-drag-handle {
+  position: absolute;
+  top: 0;
+  cursor: grab;
+  touch-action: none;
+  z-index: 2;
+}
+.clip-drag-handle:hover { background: rgba(255,255,255,0.06); outline: 1px dashed rgba(255,255,255,0.25); }
+.clip-drag-handle:active { cursor: grabbing; background: rgba(255,255,255,0.1); }
+
 .marker-flag {
   position: absolute;
   top: 0;

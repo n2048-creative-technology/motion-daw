@@ -194,13 +194,20 @@
   }
 
   async function loadAudioBuffers() {
+    // CLIP MODEL: iterate every clip of every track (not one file per
+    // track) — see AudioEngine.loadClip()'s own header comment for the
+    // full writeup. Peaks are cached per-CLIP (clip._peaks), not per-
+    // track, since a track can now hold several independently-loaded
+    // clips each needing their own waveform.
     for (const track of project.audioTracks) {
-      if (!track.fileName) continue;
-      try {
-        const buf = await AudioEngine.loadTrack(track.id, `/audio/${project.id}/${track.fileName}`);
-        track._peaks = Waveform.computePeaks(buf, 1200);
-      } catch (e) {
-        console.error('failed to load audio for track', track.id, e);
+      for (const clip of track.clips || []) {
+        if (!clip.fileName) continue;
+        try {
+          const buf = await AudioEngine.loadClip(clip.id, track.id, `/audio/${project.id}/${clip.fileName}`, clip.startTime);
+          clip._peaks = Waveform.computePeaks(buf, 1200);
+        } catch (e) {
+          console.error('failed to load audio for clip', clip.id, 'on track', track.id, e);
+        }
       }
     }
   }
@@ -329,6 +336,27 @@
           Timeline.render();
           Mixer.render(project);
           break;
+        case 'audio-clip-move':
+          // "Move the waveforms to specific starting points" — the drag
+          // itself already updated the LOCAL clip.startTime and
+          // AudioEngine's copy live (see timeline.js's clipDragMoveTo()
+          // and AudioEngine.setClipStartTime()) for instant visual
+          // feedback during the drag; this just persists the final
+          // position once the user releases it.
+          await Api.updateClip(project.id, trackId, data.clipId, { startTime: data.startTime });
+          break;
+        case 'audio-clip-delete': {
+          // "Place more than one file (segment) of audio on any single
+          // audio track" — the inverse: removing ONE clip from a track
+          // without deleting the whole track or its other clips.
+          await Api.deleteClip(project.id, trackId, data.clipId);
+          const track = project.audioTracks.find((t) => t.id === trackId);
+          if (track) track.clips = (track.clips || []).filter((c) => c.id !== data.clipId);
+          AudioEngine.unloadClip(data.clipId);
+          Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
+          Timeline.render();
+          break;
+        }
         case 'audio-reorder':
         case 'motion-reorder': {
           // "Allow reordering the vertical stack [of] tracks" — move-up/
@@ -1034,11 +1062,35 @@
     if (!project) { alert('Create or load a project first'); return; }
     const track = await Api.addAudioTrack(project.id, { file });
     project.audioTracks.push(track);
-    if (track.fileName) {
-      const buf = await AudioEngine.loadTrack(track.id, `/audio/${project.id}/${track.fileName}`);
-      track._peaks = Waveform.computePeaks(buf, 1200);
-      Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
+    // addAudioTrack already seeds track.clips[0] server-side when a file
+    // is provided at creation time (see project-store.js) — load that
+    // one clip's buffer the same way loadAudioBuffers() does for every
+    // other clip.
+    for (const clip of track.clips || []) {
+      const buf = await AudioEngine.loadClip(clip.id, track.id, `/audio/${project.id}/${clip.fileName}`, clip.startTime);
+      clip._peaks = Waveform.computePeaks(buf, 1200);
     }
+    Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
+    Timeline.render();
+  }
+
+  // "Place more than one file (segment) of audio on any single audio
+  // track" — adds a NEW clip to an EXISTING track (as opposed to
+  // addAudioTrack() above, which creates the track itself). Triggered
+  // by a track head's "+ Add clip" button (see timeline.js's
+  // renderAudioTrack(), which stashes window.__addClipToTrackId/
+  // __addClipStartTime before opening the file picker — mirrors the
+  // older window.__replaceAudioTrackId pattern already used for the
+  // same "which track does this file-input selection belong to" problem).
+  async function addClipToTrack(trackId, file, startTime) {
+    const clip = await Api.addClip(project.id, trackId, { file, startTime });
+    const track = project.audioTracks.find((t) => t.id === trackId);
+    if (!track) return;
+    if (!Array.isArray(track.clips)) track.clips = [];
+    track.clips.push(clip);
+    const buf = await AudioEngine.loadClip(clip.id, trackId, `/audio/${project.id}/${clip.fileName}`, clip.startTime);
+    clip._peaks = Waveform.computePeaks(buf, 1200);
+    Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
     Timeline.render();
   }
 
@@ -1072,7 +1124,7 @@
     el('projectSelect').addEventListener('change', (e) => { if (e.target.value) loadProject(e.target.value); });
 
     el('btnAddAudioTrack').addEventListener('click', () => {
-      window.__replaceAudioTrackId = null;
+      window.__addClipToTrackId = null;
       el('audioFileInput').click();
     });
     el('btnAddMotionTrack').addEventListener('click', addMotionTrack);
@@ -1080,13 +1132,14 @@
       const file = e.target.files[0];
       e.target.value = '';
       if (!file) return;
-      if (window.__replaceAudioTrackId) {
-        const track = await Api.replaceAudioTrackFile(project.id, window.__replaceAudioTrackId, file);
-        const local = project.audioTracks.find((t) => t.id === track.id);
-        Object.assign(local, track);
-        const buf = await AudioEngine.loadTrack(local.id, `/audio/${project.id}/${local.fileName}`);
-        local._peaks = Waveform.computePeaks(buf, 1200);
-        Timeline.render();
+      if (window.__addClipToTrackId) {
+        // "Place more than one file (segment) of audio on any single
+        // audio track" — the + Add clip button (see timeline.js's
+        // renderAudioTrack()) stashed which track + what startTime to
+        // use before opening this same shared file picker.
+        await addClipToTrack(window.__addClipToTrackId, file, window.__addClipStartTime || 0);
+        window.__addClipToTrackId = null;
+        window.__addClipStartTime = undefined;
       } else {
         await addAudioTrack(file);
       }

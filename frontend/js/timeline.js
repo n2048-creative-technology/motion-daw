@@ -82,6 +82,15 @@ const Timeline = (() => {
   let onPunchChange = null; // callback({punchIn, punchOut}|null) when user drag-selects a segment on the ruler
   let draggingPoint = null; // {trackId, pointId}
   let liveValues = {}; // trackId -> current live value (recording / playback) for mixer sync (handled in app.js, not here)
+  // Clip drag state (audio tracks) — {trackId, clipId, startClientX,
+  // originalStartTime}, module-level (NOT per-render-call-local) so the
+  // ONE set of window-level mousemove/mouseup listeners registered once
+  // in init() can read/write it across any number of render() calls,
+  // exactly the same pattern rulerDrag/marqueeDrag/draggingPoint already
+  // use elsewhere in this file — re-registering a new listener inside
+  // renderAudioTrack() on every render() would leak a listener per
+  // render and was caught/avoided before ever shipping.
+  let clipDrag = null;
 
   // ---- Point multi-selection (transient, not persisted) ----
   // trackId -> Set<pointId>. Supports selecting across MULTIPLE tracks at
@@ -369,6 +378,62 @@ const Timeline = (() => {
     window.addEventListener('mouseup', (e) => {
       if (e.button === 1) panDrag = null;
     });
+
+    // ---- Audio clip drag (reposition a clip's startTime) ----
+    // "I want to be able to move the waveforms to specific starting
+    // points." Module-level clipDrag is set by a clip handle's own
+    // mousedown/touchstart (see renderAudioTrack() above); these ONE
+    // set of window-level listeners (registered once here in init(),
+    // not per-render) handle the actual move/release for every clip
+    // handle across every render() — same leak-avoidance reasoning as
+    // panDrag/rulerDrag/draggingPoint above.
+    function clipDragMoveTo(clientX) {
+      if (!clipDrag) return;
+      const deltaSec = xToTime(clientX - clipDrag.startClientX) - xToTime(0); // pure delta, zoom-correct
+      const newStart = Math.max(0, clipDrag.originalStartTime + deltaSec);
+      const track = (project.audioTracks || []).find((t) => t.id === clipDrag.trackId);
+      const clip = track && (track.clips || []).find((c) => c.id === clipDrag.clipId);
+      if (!clip) return;
+      clip.startTime = newStart;
+      // Live visual feedback without a full render(): move just this
+      // clip's drag-handle div and redraw its track's lane canvas —
+      // matches the "cheap live feedback, persist on release" pattern
+      // motion-point dragging already uses elsewhere in this file.
+      const handle = container().querySelector(`.clip-drag-handle[data-clip-id="${clip.id}"]`);
+      if (handle) handle.style.left = timeToX(newStart) + 'px';
+      const canvas = getAudioCanvas(track.id);
+      if (canvas) {
+        const ctx2d = canvas.getContext('2d');
+        ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+        for (const c of track.clips || []) {
+          const b = AudioEngine.getClipBuffer(c.id);
+          const d = b ? b.duration : 0;
+          if (c._peaks) Waveform.draw(ctx2d, c._peaks, timeToX(c.startTime), Math.max(4, timeToX(d)), canvas.height, track.color);
+        }
+      }
+    }
+    function clipDragRelease() {
+      if (!clipDrag) return;
+      const { trackId, clipId, originalStartTime } = clipDrag;
+      const track = (project.audioTracks || []).find((t) => t.id === trackId);
+      const clip = track && (track.clips || []).find((c) => c.id === clipId);
+      clipDrag = null;
+      if (!clip) return;
+      const moved = clip.startTime !== originalStartTime;
+      if (moved) {
+        AudioEngine.setClipStartTime(clip.id, clip.startTime);
+        onChange('audio-clip-move', trackId, { clipId, startTime: clip.startTime });
+      }
+    }
+    window.addEventListener('mousemove', (e) => clipDragMoveTo(e.clientX));
+    window.addEventListener('mouseup', () => clipDragRelease());
+    window.addEventListener('touchmove', (e) => {
+      if (!clipDrag) return;
+      e.preventDefault();
+      clipDragMoveTo(e.touches[0].clientX);
+    }, { passive: false });
+    window.addEventListener('touchend', () => clipDragRelease());
+    window.addEventListener('touchcancel', () => clipDragRelease());
 
     // Ruler click = seek (unchanged); ruler drag = select a punch segment.
     // A plain click (no movement) still seeks, matching prior behavior.
@@ -865,9 +930,9 @@ const Timeline = (() => {
       </div>
       <div class="track-head-extra" style="${collapsed ? 'display:none' : ''}">
         <div class="row">
-          <button data-action="replace">Replace file</button>
+          <button data-action="add-clip" title="Add another audio segment to this track, placed after the last existing clip">+ Add clip</button>
         </div>
-        <div class="row" style="font-size:10px;color:#8b909c">${track.fileName ? escapeAttr(track.fileName) : '(no file)'}</div>
+        <div class="row" style="font-size:10px;color:#8b909c">${track.clips && track.clips.length ? `${track.clips.length} clip(s)` : '(no clips)'}</div>
         <div class="row">
           <button data-action="delete" style="font-size:11px;color:#e15555">Delete track</button>
         </div>
@@ -894,14 +959,27 @@ const Timeline = (() => {
     const deleteBtn = head.querySelector('[data-action="delete"]');
     if (deleteBtn) deleteBtn.addEventListener('click', () => {
       // Same confirm-then-delete pattern as motion tracks' "Delete track"
-      // button — previously audio tracks could only be REPLACED, never
-      // actually removed. Deleting also removes the track's audio file
-      // on disk (server-side, see project-store.js's deleteAudioTrack).
-      if (confirm(`Delete audio track "${track.name}"? This also removes its audio file.`)) onChange('audio-delete', track.id, {});
+      // button — deleting also removes every one of this track's
+      // clips' audio files on disk (server-side, see
+      // project-store.js's deleteAudioTrack).
+      if (confirm(`Delete audio track "${track.name}"? This also removes all ${(track.clips || []).length} of its audio clip(s).`)) onChange('audio-delete', track.id, {});
     });
-    const replaceBtn = head.querySelector('[data-action="replace"]');
-    if (replaceBtn) replaceBtn.addEventListener('click', () => {
-      window.__replaceAudioTrackId = track.id;
+    const addClipBtn = head.querySelector('[data-action="add-clip"]');
+    if (addClipBtn) addClipBtn.addEventListener('click', () => {
+      // "Place more than one file (segment) of audio on any single
+      // audio track" — the new clip is placed right after the last
+      // existing clip ends (or at t=0 if this track has none yet), a
+      // sensible default starting point that avoids silently
+      // overlapping existing clips; the user can then drag it to
+      // wherever they actually want it.
+      let startAt = 0;
+      for (const clip of track.clips || []) {
+        const buf = AudioEngine.getClipBuffer(clip.id);
+        const end = clip.startTime + (buf ? buf.duration : 0);
+        startAt = Math.max(startAt, end);
+      }
+      window.__addClipToTrackId = track.id;
+      window.__addClipStartTime = startAt;
       document.getElementById('audioFileInput').click();
     });
 
@@ -922,8 +1000,47 @@ const Timeline = (() => {
 
     renderMarkers(lane, track, totalWidth, 'audio');
 
-    if (track._peaks) {
-      Waveform.draw(canvas.getContext('2d'), track._peaks, totalWidth, headH, track.color);
+    // ---- Per-clip waveform + draggable positioning block ----
+    // "I want to be able to move the waveforms to specific starting
+    // points, and ... place more than one file (segment) of audio on
+    // any single audio track." Each clip in track.clips[] draws its own
+    // waveform at its own pixel offset (xOffset = timeToX(clip.
+    // startTime)) on the SHARED lane canvas, and gets its own invisible
+    // (but hit-testable) drag-handle div overlaid on top of that same
+    // region — dragging it left/right updates clip.startTime, both
+    // live (so the waveform visibly follows the drag) and persisted
+    // (via onChange('audio-clip-move', ...) on release).
+    const ctx2d = canvas.getContext('2d');
+    ctx2d.clearRect(0, 0, totalWidth, headH);
+    for (const clip of track.clips || []) {
+      const peaks = clip._peaks;
+      const buf = AudioEngine.getClipBuffer(clip.id);
+      const clipDuration = buf ? buf.duration : 0;
+      const xOffset = timeToX(clip.startTime);
+      const clipWidthPx = Math.max(4, timeToX(clipDuration));
+      if (peaks) Waveform.draw(ctx2d, peaks, xOffset, clipWidthPx, headH, track.color);
+
+      const handle = document.createElement('div');
+      handle.className = 'clip-drag-handle';
+      handle.dataset.clipId = clip.id;
+      handle.title = `${clip.fileName || ''} — drag to reposition, double-click to delete this clip`;
+      handle.style.left = xOffset + 'px';
+      handle.style.width = clipWidthPx + 'px';
+      handle.style.height = headH + 'px';
+      lane.appendChild(handle);
+
+      handle.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        clipDrag = { trackId: track.id, clipId: clip.id, startClientX: e.clientX, originalStartTime: clip.startTime };
+      });
+      handle.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        clipDrag = { trackId: track.id, clipId: clip.id, startClientX: e.touches[0].clientX, originalStartTime: clip.startTime };
+      }, { passive: false });
+      handle.addEventListener('dblclick', (e) => {
+        e.stopPropagation(); // don't also trigger the lane's own dblclick-adds-a-marker handler below
+        if (confirm(`Delete this clip (${clip.fileName || 'audio segment'})?`)) onChange('audio-clip-delete', track.id, { clipId: clip.id });
+      });
     }
 
     lane.addEventListener('dblclick', (e) => {
@@ -1450,6 +1567,15 @@ const Timeline = (() => {
   // instead of a full render()).
   function getMotionCanvas(trackId) {
     const row = container().querySelector(`.track-row.motion-track[data-track-id="${trackId}"]`);
+    return row ? row.querySelector('canvas') : null;
+  }
+
+  // Same idea as getMotionCanvas() above, for audio tracks — used by
+  // the clip-drag live-redraw path (see init()'s clipDragMoveTo()) to
+  // repaint just the one track's lane canvas being dragged, instead of
+  // a full render() on every mousemove.
+  function getAudioCanvas(trackId) {
+    const row = container().querySelector(`.track-row.audio-track[data-track-id="${trackId}"]`);
     return row ? row.querySelector('canvas') : null;
   }
 

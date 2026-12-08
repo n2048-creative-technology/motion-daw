@@ -2790,3 +2790,105 @@ buttons and checking the actual Pin checkbox, not direct API calls):
 Required a production server restart (new backend route) — confirmed
 both HTTP/HTTPS back up and `test01`'s data untouched afterward.
 
+## Multi-segment audio tracks: move waveforms, place several clips per track
+
+"I want to be able to move the waveforms to specific starting points.
+And since every audio track corresponds to a specific hardware audio
+output channel, I also want to be able to place more than one file
+(segment) of audio on any single audio track."
+
+This is the biggest data-model change this project has made: audio
+tracks went from "exactly one file, always starting at t=0" to a real
+**clips model** — `track.clips: [{id, fileName, filePath, startTime}]`,
+any number of clips per track, each independently positioned and
+independently movable/deletable. The track itself is still the fixed
+hardware output channel (unchanged); a clip is one specific audio
+segment currently placed on it.
+
+**Backward compatibility**: every project saved before this change has
+`track.fileName`/`track.filePath` and no `clips` array at all.
+`project-store.js`'s `migrateAudioTracksToClips()` runs on EVERY
+`loadProject()` call (not a one-time destructive script — a bug in a
+one-shot migration could silently lose every existing project's audio,
+so this instead synthesizes `clips: [{fileName, startTime:0}]` from the
+legacy fields idempotently, the instant a track is first loaded after
+this change, then saves it back so it only actually writes once per
+track). The legacy fields are left in place afterward, unused but
+harmless. Verified on a simulated genuinely-old-format doc (no `clips`
+key at all) before ever touching the two real live projects — migration
+produced exactly the expected single clip at `startTime:0`, legacy
+fields untouched.
+
+**Moving a clip** ("move the waveforms to specific starting points"):
+every clip gets its own invisible drag-handle overlay (`.clip-drag-handle`
+in style.css) positioned exactly over its drawn waveform region.
+Dragging it (mouse OR touch — one shared module-level `clipDrag` state
+object read by ONE set of window-level listeners registered once in
+`init()`, not re-registered per render, avoiding the listener-leak
+mistake that was caught and fixed earlier in this project's jog-button
+work) moves the clip live during the drag (handle position + waveform
+redraw, no full re-render needed) and persists the new `startTime` via
+`PATCH .../audio-tracks/:trackId/clips/:clipId` on release.
+
+**Adding a second (or third, etc.) segment** ("place more than one file
+of audio on any single audio track"): a "+ Add clip" button in each
+track's head (replaces the old "Replace file" button, which only ever
+supported the one-file-per-track model) opens the same shared file
+picker; the new clip defaults to starting right after the last existing
+clip ends (so it never silently overlaps by default — the user can then
+drag it anywhere, including deliberately overlapping if they want to).
+Server route: `POST .../audio-tracks/:trackId/clips` (multipart,
+mirrors the existing track-creation upload route). Double-clicking a
+clip's drag handle deletes just that one clip (and its file) without
+touching the track or its other clips —
+`DELETE .../audio-tracks/:trackId/clips/:clipId`.
+
+**Playback engine rewrite** (`audio-engine.js`): buffers are now keyed
+by clip id, not track id, since one track can hold several. `play()`
+schedules each clip's `AudioBufferSourceNode` to start at its OWN
+`startTime` relative to the transport position — three cases handled
+(clip entirely in the past: skip; clip starts in the future: delay its
+`start()` call; clip already underway: start now with the correct
+buffer offset). Mute stays a per-TRACK concept (one shared `GainNode`
+per track that every one of that track's clip sources connect
+through), unchanged from before. `longestDuration()` now accounts for
+`startTime + duration` per clip, not just raw duration, since a clip
+placed later in time can push the project's effective end further out.
+
+**Verified end-to-end, entirely through the real production code
+path** (actual file input + real `change` event dispatch, actual CDP
+`Input.dispatchMouseEvent` mouse drag — not direct JS function calls)
+against a throwaway test project:
+- Uploaded a real file as a track's first clip, confirmed one drag
+  handle rendered at the correct position.
+- Clicked the real "+ Add clip" button (after expanding a collapsed
+  track head first, exactly as a real user would have to), confirmed
+  it correctly computed the next clip's default start time from the
+  first clip's actual decoded duration.
+- Dispatched a real file-input `change` event with a second real audio
+  file — confirmed 2 clips rendered back-to-back with zero gap between
+  them, each with its own correctly-sized drag handle.
+- Dragged the second clip's handle via genuine mouse events — confirmed
+  its `startTime` moved live and persisted correctly on the server.
+- Called `AudioEngine.play(0)` with both clips loaded at different
+  startTimes — confirmed it scheduled without error and
+  `longestDuration()` correctly returned the second clip's
+  `startTime + duration`, not just its raw duration.
+- Double-clicked the second clip's handle to delete it — confirmed
+  only that clip's DOM handle, server-side clip entry, AND on-disk
+  file were removed; the first clip and its file were untouched.
+
+**Migrated both real live projects** (`test01`, `Sample Project`) by
+loading them after deploying — confirmed every existing audio track
+correctly got exactly one clip at `startTime:0` referencing its
+original unchanged file, confirmed those files are still served
+correctly over HTTP, and confirmed `Sample Project`'s 5 motion/
+automation tracks' curve data was completely untouched. Also found and
+deleted one leaked empty "Untitled Project" from an earlier test
+session before this migration — not part of the clip work itself, just
+routine cleanup.
+
+Required a production server restart (new backend routes + the
+migration only runs inside `loadProject()`) — confirmed both HTTP/HTTPS
+back up afterward.
+

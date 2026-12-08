@@ -43,6 +43,22 @@ const Api = {
   deleteAudioTrack(projectId, trackId) {
     return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}`, { method: 'DELETE' });
   },
+  // "Place more than one file (segment) of audio on any single audio
+  // track" / "move the waveforms to specific starting points" — the
+  // three clip-level operations. See server/project-store.js's
+  // migrateAudioTracksToClips() for the full data-model writeup.
+  addClip(projectId, trackId, { file, startTime }) {
+    const fd = new FormData();
+    if (file) fd.append('file', file);
+    if (startTime !== undefined) fd.append('startTime', String(startTime));
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/clips`, { method: 'POST', body: fd });
+  },
+  updateClip(projectId, trackId, clipId, patch) {
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/clips/${clipId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+  },
+  deleteClip(projectId, trackId, clipId) {
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/clips/${clipId}`, { method: 'DELETE' });
+  },
   // "Allow reordering the vertical stack [of] tracks" — field is
   // 'audioTracks' or 'motionTracks', order is the full new array of
   // track ids in the desired order. Shared PUT .../order route on the

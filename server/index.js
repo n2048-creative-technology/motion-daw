@@ -191,6 +191,58 @@ app.patch('/api/projects/:id/audio-tracks/:trackId', (req, res) => {
   }
 });
 
+// ---- Audio clips (multiple positioned audio segments per track) ----
+// "I want to be able to move the waveforms to specific starting points,
+// and ... place more than one file (segment) of audio on any single
+// audio track." See project-store.js's migrateAudioTracksToClips() for
+// the full data-model writeup; these three routes are the REST surface
+// for addClip/updateClip/deleteClip there.
+
+app.post('/api/projects/:id/audio-tracks/:trackId/clips', upload.single('file'), (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  try {
+    if (!req.file) return res.status(400).json({ error: 'no file uploaded' });
+    const dir = store.projectAudioDir(doc.id);
+    // Uniquely named per clip (not per track) — a track can now hold
+    // several clips, each needing its own distinct on-disk file so
+    // deleting one clip's file can never collide with another clip's
+    // file on the same track (or any other track's).
+    const fileName = `${uuidv4()}-${sanitizeFilename(req.file.originalname)}`;
+    fs.writeFileSync(path.join(dir, fileName), req.file.buffer);
+    const startTime = req.body.startTime !== undefined ? Number(req.body.startTime) : 0;
+    const clip = store.addClip(doc, req.params.trackId, { fileName, startTime });
+    store.saveProject(doc);
+    res.json(clip);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.patch('/api/projects/:id/audio-tracks/:trackId/clips/:clipId', (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  try {
+    const clip = store.updateClip(doc, req.params.trackId, req.params.clipId, pick(req.body, ['startTime', 'fileName', 'filePath']));
+    store.saveProject(doc);
+    res.json(clip);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.delete('/api/projects/:id/audio-tracks/:trackId/clips/:clipId', (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  try {
+    store.deleteClip(doc, req.params.trackId, req.params.clipId);
+    store.saveProject(doc);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
 // "Allow reordering the vertical stack [of] tracks" — body: { order:
 // [trackId, trackId, ...] }. Shared by both audio and motion tracks via
 // the :field route param (restricted to the two real array names so an
