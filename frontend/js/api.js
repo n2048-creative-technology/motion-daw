@@ -67,9 +67,14 @@ const Api = {
   },
   // "An option to ... duplicate it" — targetTrackId optional, defaults
   // server-side to the same track as the original (see duplicateClip()
-  // in project-store.js).
-  duplicateClip(projectId, trackId, clipId, targetTrackId) {
-    const body = targetTrackId ? { trackId: targetTrackId } : {};
+  // in project-store.js). startTime optional — "the new clip should be
+  // placed after the existing one being duplicated": caller computes
+  // original-start + decoded-duration and passes it through; server
+  // falls back to directly-on-top if omitted.
+  duplicateClip(projectId, trackId, clipId, targetTrackId, startTime) {
+    const body = {};
+    if (targetTrackId) body.trackId = targetTrackId;
+    if (typeof startTime === 'number') body.startTime = startTime;
     return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/clips/${clipId}/duplicate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   },
   // "Allow reordering the vertical stack [of] tracks" — field is

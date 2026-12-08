@@ -3243,3 +3243,44 @@ Required a production server restart (new backend routes) — confirmed
 both HTTP/HTTPS back up and both live projects' data untouched
 afterward.
 
+## Duplicate places the copy right after the original, not on top of it
+
+Follow-up to the clip info modal: "when duplicating an audio clip, the
+new clip should be placed after the existing one being duplicated."
+`duplicateClip()` previously placed the copy at the SAME `startTime` as
+the original (directly overlapping it) — fixed so the duplicate's
+`startTime` is computed as the original's `startTime` + the original's
+real DECODED duration, so the two sit back-to-back with no gap and no
+overlap.
+
+The server itself can't compute this (no audio-decoding capability —
+duration is a browser-side Web Audio fact), so `duplicateClip()` in
+`project-store.js` gained an optional `startTimeOverride` parameter:
+the frontend (`app.js`'s `audio-clip-duplicate` case) reads the
+original clip's already-loaded buffer via
+`AudioEngine.getClipBuffer()`, computes `startTime + buf.duration`, and
+sends it through the existing duplicate route (now also accepting an
+optional `startTime` in the request body, alongside the existing
+optional `trackId`). Falls back to the old on-top behavior only if the
+original's buffer somehow isn't loaded yet (shouldn't happen in
+practice — every clip's buffer loads on project open — but kept as a
+defensive fallback rather than failing the duplicate outright).
+
+**Verified**: duplicated a real clip with a known decoded duration
+(3.79s) starting at 1.35s — confirmed server-side the new clip's
+`startTime` landed at 5.142s, exactly matching `1.35 + 3.79` (within
+floating-point tolerance), via the real UI (double-click → Duplicate
+button), not a direct API call.
+
+Also found and cleaned up leftover test clips from an earlier testing
+pass that hadn't been fully removed — the Sample Project's Speaker
+A/B tracks had accumulated a few extra stray clips from incomplete
+test cleanup; removed them, confirmed every audio track is back to
+its correct single original clip.
+
+No production restart required for the fix itself (server/index.js's
+duplicate route already accepted `req.body` generically, project-
+store.js's change is additive/optional) — but a restart happened
+anyway as part of verifying this change, confirmed both HTTP/HTTPS back
+up and the cleaned-up project data intact afterward.
+

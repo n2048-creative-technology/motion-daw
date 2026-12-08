@@ -443,14 +443,21 @@ function moveClip(doc, srcTrackId, clipId, destTrackId) {
 // deleteClip()'s per-clip-not-per-track file ownership invariant: two
 // clips must NEVER share one file, or deleting one would silently
 // corrupt the other, same reasoning as the original clip-model
-// migration's own file-naming comment) AND its clip entry (new id,
-// SAME startTime — placed directly on top of the original; the user
-// drags it to wherever they actually want the duplicate, exactly like
-// a newly-added clip's own "appears at a sensible default, drag it"
-// pattern elsewhere in this file). targetTrackId defaults to the same
-// track the original clip is on, but can differ (duplicate ACROSS
-// tracks in one step, rather than duplicate-then-separately-move).
-function duplicateClip(doc, trackId, clipId, targetTrackId) {
+// migration's own file-naming comment) AND its clip entry (new id).
+// startTimeOverride lets the caller place the duplicate somewhere
+// other than directly on top of the original — "the new clip should
+// be placed after the existing one being duplicated" means the
+// duplicate's startTime should be clip.startTime + clip's duration,
+// but the SERVER doesn't decode audio/know clip duration (that's a
+// browser-side Web Audio fact) — so app.js computes the correct
+// after-the-original startTime from the already-loaded buffer and
+// passes it through here. Falls back to the original clip's own
+// startTime (directly on top) if no override is given, e.g. a future
+// caller that doesn't have duration readily available. targetTrackId
+// defaults to the same track the original clip is on, but can differ
+// (duplicate ACROSS tracks in one step, rather than duplicate-then-
+// separately-move).
+function duplicateClip(doc, trackId, clipId, targetTrackId, startTimeOverride) {
   const track = doc.audioTracks.find((t) => t.id === trackId);
   if (!track) throw new Error('track not found');
   const clip = (track.clips || []).find((c) => c.id === clipId);
@@ -475,7 +482,7 @@ function duplicateClip(doc, trackId, clipId, targetTrackId) {
     id: uuidv4(),
     fileName: newFileName,
     filePath: newFileName,
-    startTime: clip.startTime,
+    startTime: typeof startTimeOverride === 'number' ? Math.max(0, startTimeOverride) : clip.startTime,
   };
   if (!Array.isArray(destTrack.clips)) destTrack.clips = [];
   destTrack.clips.push(newClip);

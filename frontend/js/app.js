@@ -464,12 +464,27 @@
           break;
         }
         case 'audio-clip-duplicate': {
-          // "An option to ... duplicate it" — server does the real work
-          // (file copy + new clip entry, see duplicateClip() in
-          // project-store.js); load the new clip's audio buffer the
-          // same way every other clip gets loaded, then re-render so
-          // the duplicate's waveform/drag-handle actually appear.
-          const newClip = await Api.duplicateClip(project.id, trackId, data.clipId);
+          // "An option to ... duplicate it" / "the new clip should be
+          // placed after the existing one being duplicated" — compute
+          // the duplicate's startTime as the ORIGINAL clip's own
+          // startTime + its real decoded duration (not an estimate),
+          // so the two clips sit back-to-back with no gap and no
+          // overlap. Falls back to directly-on-top (omit startTime,
+          // server/project-store.js's own fallback) only if the
+          // original's buffer somehow isn't loaded yet — should not
+          // happen in practice since loadAudioBuffers() loads every
+          // clip's buffer on project load, but defensive all the same.
+          const srcTrackForDup = project.audioTracks.find((t) => t.id === trackId);
+          const srcClip = srcTrackForDup && (srcTrackForDup.clips || []).find((c) => c.id === data.clipId);
+          const srcBuf = srcClip ? AudioEngine.getClipBuffer(srcClip.id) : null;
+          const afterOriginalStartTime = (srcClip && srcBuf) ? srcClip.startTime + srcBuf.duration : undefined;
+
+          // server does the real work (file copy + new clip entry, see
+          // duplicateClip() in project-store.js); load the new clip's
+          // audio buffer the same way every other clip gets loaded,
+          // then re-render so the duplicate's waveform/drag-handle
+          // actually appear.
+          const newClip = await Api.duplicateClip(project.id, trackId, data.clipId, undefined, afterOriginalStartTime);
           const track = project.audioTracks.find((t) => t.id === trackId);
           if (track) {
             if (!Array.isArray(track.clips)) track.clips = [];

@@ -266,12 +266,18 @@ app.post('/api/projects/:id/audio-tracks/:trackId/clips/:clipId/move', (req, res
 // to the same track as the original, see duplicateClip()'s own
 // comment) so the modal's Duplicate button works with zero extra
 // clicks, but a future "duplicate to a different track" affordance
-// could reuse this exact route unchanged.
+// could reuse this exact route unchanged. body.startTime is also
+// OPTIONAL — "the new clip should be placed after the existing one
+// being duplicated": the frontend computes original-start + its own
+// decoded duration (server has no audio-decoding capability of its
+// own) and sends that through; falls back to directly-on-top if
+// omitted (see duplicateClip()'s own comment on that fallback).
 app.post('/api/projects/:id/audio-tracks/:trackId/clips/:clipId/duplicate', (req, res) => {
   const doc = store.loadProject(req.params.id);
   if (!doc) return res.status(404).json({ error: 'not found' });
   try {
-    const clip = store.duplicateClip(doc, req.params.trackId, req.params.clipId, req.body.trackId || null);
+    const startTime = req.body.startTime !== undefined ? Number(req.body.startTime) : undefined;
+    const clip = store.duplicateClip(doc, req.params.trackId, req.params.clipId, req.body.trackId || null, startTime);
     store.saveProject(doc);
     res.json(clip);
   } catch (e) {
