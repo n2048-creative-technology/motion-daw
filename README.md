@@ -3284,3 +3284,80 @@ store.js's change is additive/optional) — but a restart happened
 anyway as part of verifying this change, confirmed both HTTP/HTTPS back
 up and the cleaned-up project data intact afterward.
 
+## Two bugs: recording captured nothing on a never-bound track; ruler clicks drifted further off the longer/further-scrolled the project
+
+### Bug 1 — "while recording, if previous automation data is present on the track, the previous automation takes control over the fader and my actions ... produce no new recorded samples"
+
+**Root cause**: a motion track's MIDI binding is assigned LAZILY, on the
+fader's first-ever drag (`mixer.js`'s `ensureBinding()`). The server's
+`arm_record` handler required `track.midiBinding` to already exist
+before registering a track as an active recorder at all. A track with
+pre-existing curve data (from an earlier session, or simply never
+dragged yet this session) has `midiBinding: null` right up until that
+first drag — so arming it was silently a no-op: it never made it into
+`activeRecorders`, `transport.state` stayed `'playing'` instead of
+`'recording'` (the `'play'` case checks `activeRecorders.size`), and
+every subsequent drag's CC messages had nothing in `activeRecorders`
+to match against in `handleIncomingMidiCc` — hence "no new recorded
+samples", while the OLD curve kept visibly driving the fader via the
+frontend's raf loop the whole time (which only skips a track once it's
+actually in `transportState.recordingTracks`).
+
+**Fix**: `arm_record` now registers the recorder regardless of whether
+a binding exists yet (`binding: null` is fine — `handleIncomingMidiCc`'s
+match against `null` always correctly fails until a real binding
+exists). The other half: the `PATCH .../motion-tracks/:trackId` route
+now back-fills `activeRecorders`' binding the MOMENT a track gets one
+(the auto-bind PATCH fired by the first drag), so capture starts
+working immediately with no disarm/re-arm needed.
+
+**Verified via direct reproduction** (not just reading the code): armed
+a track with 3 pre-existing curve points and no binding, before ever
+touching its fader — confirmed `recordingTracks` was `[]` after
+`arm_record` and `transport.state` was `'playing'` (bug reproduced
+exactly). After the fix: `recordingTracks` correctly includes the track
+immediately on `arm_record`, `transport.state` is `'recording'`, and a
+real dispatched fader drag produces real `recording_sample` messages
+from the very first drag — no second attempt needed.
+
+### Bug 2 — "clicking on the timeline should set the play header exactly there the click happened ... the scales on the timeline and tracks are slightly off, and the longer the project becomes, the more obvious that error gets"
+
+**Root cause**: all six ruler mouse/touch handlers in `timeline.js`
+(mousedown, touchstart, mousemove, mouseup, touchmove, touchend)
+computed the clicked time as `clientX - rect.left + scrollLeft`. That
+`+ scrollLeft` was only ever correct for the OLD, now-removed,
+horizontally-sticky scrollbar-strip implementation, where `rect.left`
+stayed pinned near 0 regardless of scroll position. `#rulerCanvas`
+itself is NOT horizontally sticky (only `top: 0` in CSS, no `left`), so
+`getBoundingClientRect().left` already reflects the real on-screen
+position at the current scroll offset — adding `scrollLeft` again
+double-counted it. The resulting time was off by exactly
+`scrollLeft / pxPerSec` seconds, growing larger the further the user
+scrolled — exactly the reported "longer the project becomes, the more
+obvious that error gets" symptom (which is really "the more you've had
+to scroll," not project length per se, but they correlate in practice).
+
+**Fix**: dropped the erroneous `+ scrollLeft` from all six sites.
+
+**Verified**: reproduced the user's exact scenario end-to-end — double-
+clicked a clip, set its start to 200s (via direct API, equivalent to
+the modal), zoomed to fit-all, scrolled to the end of the now-longer
+project, and clicked the ruler. Before the fix this would have landed
+far past the intended point; after the fix, the click landed at exactly
+246.50s both by direct calculation and by the actual resulting
+transport position, and the playhead's visual line rendered at exactly
+`246.5 × pxPerSec` pixels — pixel-exact. Also swept 4 different
+zoom/scroll combinations (including scroll=0, where the bug wouldn't
+have been visible at all) and all 4 matched exactly.
+
+Also found and cleaned up more test pollution from this session's own
+reproduction work: 3 stray extra audio clips (duplicates from earlier
+testing) and 5 stray recorded curve points (plus one accidentally
+dropped point) on the Pan Sweep motion track — restored to the correct
+baseline (1 clip per speaker track, 61 points on Pan Sweep) and
+confirmed on production via direct API read after the fix deploy.
+
+Required a production restart (server-side `arm_record`/PATCH changes
+for bug 1) — confirmed both HTTP/HTTPS back up and the now-cleaned
+project data intact afterward.
+

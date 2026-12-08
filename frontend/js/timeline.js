@@ -593,9 +593,29 @@ const Timeline = (() => {
     // Plain drag still does punch-select; Alt+drag never touches punch
     // state. A plain click (no movement) always still seeks, regardless
     // of Alt — same as before.
+    // BUG FIX — "clicking on the timeline should set the play header
+    // exactly there the click happened ... looks like the scales on the
+    // timeline and tracks are slightly off, and the longer the project
+    // becomes, the more obvious that error gets": every one of these six
+    // ruler mouse/touch handlers computed x as `clientX - rect.left +
+    // scrollLeft`. That +scrollLeft was ONLY ever correct for the old
+    // (now-removed) horizontally-sticky scrollbar-strip implementation,
+    // where rect.left stayed pinned near 0 regardless of scroll position
+    // — adding scrollLeft back was how that version compensated. But
+    // #rulerCanvas itself is NOT horizontally sticky (see style.css —
+    // only `top: 0`, no `left`), so getBoundingClientRect().left ALREADY
+    // reflects the real on-screen position at the current scroll offset.
+    // Adding scrollLeft again double-counts it: the computed x (and
+    // therefore the seeked time) is wrong by exactly scrollLeft/pxPerSec
+    // seconds, growing larger the further the user has scrolled right —
+    // exactly the "the longer the project becomes, the more obvious that
+    // error gets" symptom reported, and confirmed via direct reproduction
+    // (clicking at a known on-screen x after scrolling landed at a time
+    // offset by precisely scrollLeft/pxPerSec from the correct value).
+    // Fix: drop the erroneous `+ scrollLeft` from all six sites below.
     rulerCanvas().addEventListener('mousedown', (e) => {
       const rect = rulerCanvas().getBoundingClientRect();
-      const x = e.clientX - rect.left + container().parentElement.scrollLeft;
+      const x = e.clientX - rect.left;
       rulerDrag = { startX: x, moved: false, zoomMode: e.altKey };
     });
     // Touch equivalent of the ruler mousedown above — same state object,
@@ -606,13 +626,13 @@ const Timeline = (() => {
       if (!touch) return;
       e.preventDefault();
       const rect = rulerCanvas().getBoundingClientRect();
-      const x = touch.clientX - rect.left + container().parentElement.scrollLeft;
+      const x = touch.clientX - rect.left;
       rulerDrag = { startX: x, moved: false, zoomMode: false }; // no Alt-key equivalent on touch; punch-drag only
     }, { passive: false });
     window.addEventListener('mousemove', (e) => {
       if (!rulerDrag) return;
       const rect = rulerCanvas().getBoundingClientRect();
-      const x = e.clientX - rect.left + container().parentElement.scrollLeft;
+      const x = e.clientX - rect.left;
       if (Math.abs(x - rulerDrag.startX) > 3) rulerDrag.moved = true;
       if (rulerDrag.moved) {
         if (rulerDrag.zoomMode) {
@@ -640,7 +660,7 @@ const Timeline = (() => {
       if (!rulerDrag.moved) {
         // plain click: seek, same as before
         const rect = rulerCanvas().getBoundingClientRect();
-        const x = e.clientX - rect.left + container().parentElement.scrollLeft;
+        const x = e.clientX - rect.left;
         const t = xToTime(x);
         if (onSeek) onSeek(Math.max(0, t));
       } else if (rulerDrag.zoomMode) {
@@ -706,7 +726,7 @@ const Timeline = (() => {
       e.preventDefault();
       if (rulerDrag) {
         const rect = rulerCanvas().getBoundingClientRect();
-        const x = touch.clientX - rect.left + container().parentElement.scrollLeft;
+        const x = touch.clientX - rect.left;
         if (Math.abs(x - rulerDrag.startX) > 3) rulerDrag.moved = true;
         if (rulerDrag.moved) {
           const t0 = Math.max(0, xToTime(Math.min(rulerDrag.startX, x)));
@@ -728,7 +748,7 @@ const Timeline = (() => {
       if (rulerDrag) {
         if (!rulerDrag.moved && touch) {
           const rect = rulerCanvas().getBoundingClientRect();
-          const x = touch.clientX - rect.left + container().parentElement.scrollLeft;
+          const x = touch.clientX - rect.left;
           const t = xToTime(x);
           if (onSeek) onSeek(Math.max(0, t));
         } else if (rulerDrag.moved) {

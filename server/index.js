@@ -354,6 +354,21 @@ app.patch('/api/projects/:id/motion-tracks/:trackId', (req, res) => {
     const track = store.findMotionTrack(doc, req.params.trackId);
     Object.assign(track, pick(req.body, ['name', 'color', 'min', 'max', 'showAsFader', 'hardwareTarget', 'midiBinding', 'armed', 'muted']));
     store.saveProject(doc);
+    // Second half of the "no new recorded samples" fix (see arm_record's
+    // own comment): a track armed BEFORE it ever had a midiBinding gets
+    // registered in transport.activeRecorders with binding: null.
+    // mixer.js's ensureBinding() auto-assigns a binding on the fader's
+    // first drag and PATCHes it through here -- if this track is
+    // CURRENTLY an active recorder with no binding yet, back-fill it
+    // right now so handleIncomingMidiCc can immediately start matching
+    // (and therefore capturing) this exact drag's CC messages, with no
+    // disarm/re-arm needed. Harmless no-op for every other PATCH path
+    // (unarmed tracks, tracks that already had a binding, non-binding
+    // field edits like name/color).
+    if (req.body.midiBinding) {
+      const rec = transport.activeRecorders.get(track.id);
+      if (rec && !rec.binding) rec.binding = req.body.midiBinding;
+    }
     res.json(track);
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -1050,24 +1065,54 @@ function handleWsMessage(msg, ws) {
         for (const track of candidateTracks) {
           // Safety re-validation against the authoritative disk doc:
           // even when trusting trackFlags for the ARM decision, a track
-          // must STILL actually exist and STILL have a binding right
-          // now (e.g. it wasn't deleted or un-learned moments ago)
-          // before it's armed server-side. Binding/min/max are NOT
-          // time-sensitive the way armed/muted are (nobody re-binds
-          // MIDI mid-click the way they toggle Rec), so sourcing them
-          // from the disk doc here is fine and deliberate — see README.
-          if (track.midiBinding) {
-            transport.activeRecorders.set(track.id, {
-              trackId: track.id,
-              binding: track.midiBinding,
-              min: track.min,
-              max: track.max,
-              samples: [],
-              lastAcceptedAtMs: null, // 30/sec capture-rate throttle state, per track per pass
-              lastAcceptedValue: null, // value-based no-op filter state
-              liveValue: null, // latest accepted sample value, for live hardware drive (see startSerialTicker)
-            });
-          }
+          // must STILL actually exist right now (e.g. it wasn't deleted
+          // moments ago) before it's armed server-side.
+          //
+          // BUG FIX -- "while recording, if previous automation data is
+          // present on the track, the previous automation takes control
+          // over the fader and my actions ... produce no new recorded
+          // samples": this USED to require track.midiBinding to already
+          // exist before a track could become an active recorder at
+          // all. But a motion track's MIDI binding is only ever
+          // assigned LAZILY, on the fader's first-ever drag (see
+          // mixer.js's ensureBinding()) -- a track that has pre-existing
+          // curve data but has NEVER been dragged before (an ordinary
+          // case: recorded in a different session, or being re-recorded
+          // for the first time this session) has midiBinding: null
+          // right up until that first drag. Requiring a binding at
+          // arm-time meant arming such a track was silently a no-op --
+          // it never made it into activeRecorders, transport.state
+          // stayed 'playing' instead of 'recording' (see the 'play'
+          // case below, which checks activeRecorders.size), and every
+          // subsequent drag's CC messages had nothing in
+          // activeRecorders to match against in handleIncomingMidiCc --
+          // hence "no new recorded samples", while the OLD curve kept
+          // visibly driving the fader via the frontend's raf loop
+          // (which only skips a track once it's actually in
+          // transportState.recordingTracks -- confirmed server-side
+          // recordingTracks really was [] for an unbound armed track
+          // via a real reproduction).
+          //
+          // Fix: register the recorder regardless of whether a binding
+          // exists yet (binding: null is fine -- handleIncomingMidiCc's
+          // match against null always fails, which is correct: no CC
+          // can be captured for a track with no controller assigned
+          // yet). The other half of the fix is in the PATCH
+          // .../motion-tracks/:trackId route below, which now
+          // back-fills activeRecorders' binding the MOMENT the track
+          // actually gets one (the auto-bind PATCH fired by the first
+          // drag), so capture starts working immediately without
+          // needing the user to disarm/re-arm.
+          transport.activeRecorders.set(track.id, {
+            trackId: track.id,
+            binding: track.midiBinding || null,
+            min: track.min,
+            max: track.max,
+            samples: [],
+            lastAcceptedAtMs: null, // 30/sec capture-rate throttle state, per track per pass
+            lastAcceptedValue: null, // value-based no-op filter state
+            liveValue: null, // latest accepted sample value, for live hardware drive (see startSerialTicker)
+          });
         }
       }
       broadcast({ type: 'armed', tracks: [...transport.activeRecorders.keys()], punchIn: transport.punchIn, punchOut: transport.punchOut, preroll: transport.preroll });
