@@ -19,6 +19,8 @@ const Api = {
   },
   deleteProject(id) { return this._json(`/api/projects/${id}`, { method: 'DELETE' }); },
 
+  getLimits() { return this._json('/api/limits'); },
+
   saveSnapshot(id) { return this._json(`/api/projects/${id}/snapshot`, { method: 'POST' }); },
   snapshotStatus(id) { return this._json(`/api/projects/${id}/snapshot/status`); },
   revertToSnapshot(id) { return this._json(`/api/projects/${id}/revert`, { method: 'POST' }); },

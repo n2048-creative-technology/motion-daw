@@ -2582,4 +2582,88 @@ Took a fresh screenshot after the fix and visually confirmed the mixer
 strips are now centered with balanced spacing on both sides, reading
 as an intentional layout rather than a broken one.
 
-by this verification pass.
+## Jog buttons removed; grab-and-drag timeline panning; motion track limit raised to 16
+
+Three changes requested together: "the jog buttons in the motor
+automation GUI are not what I want... I want to be able to grab and
+move the timeline left and right"; "remove the limitation of 8 motion
+tracks, calculate how many tracks would work... and set that as new
+limit"; and a follow-up clarifying "this is not explicitly for iPad, it
+should work on laptop too" (the pan gesture below was built with full
+mouse + touch parity from the start, per that correction).
+
+**Jog buttons removed.** The on-screen −5s/−0.5s/+0.5s/+5s transport
+buttons from the previous round were the wrong solution — reverted
+both the HTML buttons and their app.js click handlers. The keyboard
+shortcuts (←/→, Shift+←/→) and `nudgePlayhead()` itself are left
+in place (still useful for keyboard users), just no longer exposed as
+on-screen buttons.
+
+**Grab-and-drag timeline panning**, explicitly for both laptop and
+iPad (not touch-only): single-finger/left-click drag is already
+claimed by point-add/move/marquee-select on the lane canvases and by
+punch-range-select on the ruler, so:
+- **Touch**: a second finger drags to pan — the same one-finger-edits/
+  two-fingers-navigate convention touch DAWs and map apps use.
+- **Mouse**: the **middle mouse button** drags to pan — the standard
+  convention in Photoshop/Figma/Blender, discoverable without a
+  modifier key and with zero collision with left-click's existing
+  point-editing meaning.
+
+Both set `#timelineScroll`'s `scrollLeft` directly (no momentum/
+inertia — v1 scope) so the visible window tracks the drag 1:1. Guards
+were added to the canvas and ruler touchstart handlers so a two-finger
+touch starting over either one is NOT also interpreted as a point-add/
+drag/punch-select using the first finger — verified this guard is
+necessary, not defensive-only, by tracing the actual event order.
+
+**Verified**: middle-mouse-button drag — dragging 200px then 100px
+further moved `scrollLeft` by exactly 200 then 300, and critically,
+further `mousemove` events AFTER `mouseup` did NOT continue scrolling
+(confirms the drag correctly starts/stops, not a stuck listener).
+
+**Motion track limit raised from 8 to 16**, calculated from real
+measurements rather than picked arbitrarily:
+- **Serial (115200 baud)**: NOT driven by motion-track count directly
+  — `computeMoveCommands()` (`server/curve.js`) groups tracks by
+  `hardwareTarget.nodeId` before transmission; a track with no
+  hardware target sends nothing, and two tracks sharing a node (x+y)
+  merge into one move command. Worst case (every track its own node,
+  max-precision values, 20Hz ticker) comfortably supports ~16 distinct
+  nodes without saturating the port.
+- **WS bandwidth**: ~100 kbit/sec even at 32 tracks recording
+  simultaneously at the existing 30-samples/sec capture cap — trivial
+  on localhost/Tailscale.
+- **Canvas redraw**: measured directly via headless Chrome against a
+  real worst-case dense curve (1800 points — a full 60s pass at the
+  30/sec cap) — **0.31ms per single-track redraw**, supporting 50+
+  simultaneous tracks within a 60fps frame budget.
+- Cross-checked against this codebase's OWN already-documented 8-track
+  empirical finding (the 30-samples/sec throttle comment in
+  `server/index.js`): 8 tracks × 0.31ms = 2.49ms, nowhere near any
+  frame budget — confirming canvas redraw was never actually the
+  historical bottleneck even at 8; that was uncapped raw MIDI rate
+  (200+/sec), already fixed by the existing 30Hz cap, untouched here.
+
+16 was chosen over a far larger number the math would technically
+allow because it's the practical ceiling for Mauricio's two actual
+supported controllers (Korg nanoKONTROL + AKAI MidiMix) used together
+— double the old default-project auto-created count, with real
+headroom to spare against every measured constraint.
+
+Implementation: `MOTION_TRACK_LIMIT` constant in `server/project-
+store.js` (replaces the old hardcoded `8` in `addMotionTrack()`), a
+new `GET /api/limits` endpoint so the frontend has exactly one source
+of truth instead of a second hardcoded number, `Api.getLimits()`
+fetched once in `app.js`'s `init()`, and `updateAddMotionTrackButton()`
+updated to read the fetched value.
+
+**Verified**: a raw server-level test added tracks one at a time past
+the old 8-track ceiling — tracks 9 through 16 all succeeded (200), the
+17th correctly rejected (400, `"max 16 motion tracks"`), final count
+locked at exactly 16. A full UI-driven headless-Chrome test confirmed
+the SAME behavior through the real "+ Motion track" button: clicking
+it 8 times from the 8-track default correctly reached 16 tracks in the
+DOM, with the button correctly disabling and showing "Max 16 motion
+tracks reached" — using the dynamically fetched number, not a
+hardcoded string.

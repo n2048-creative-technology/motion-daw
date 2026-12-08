@@ -65,6 +65,14 @@ app.get('/api/projects', (req, res) => {
   res.json(store.listProjects());
 });
 
+// Exposes server-side limits the frontend needs to mirror in its own UI
+// (e.g. disabling "+ Motion track" once the limit is reached) without
+// hardcoding a second copy of the number — see MOTION_TRACK_LIMIT's own
+// definition in project-store.js for the full justification.
+app.get('/api/limits', (req, res) => {
+  res.json({ motionTrackLimit: store.MOTION_TRACK_LIMIT });
+});
+
 app.post('/api/projects', (req, res) => {
   const doc = store.createProject(req.body && req.body.name);
   res.json(doc);

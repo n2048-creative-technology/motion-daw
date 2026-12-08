@@ -307,6 +307,69 @@ const Timeline = (() => {
     const fitBtn = document.getElementById('btnFitAll');
     if (fitBtn) fitBtn.addEventListener('click', fitAll);
 
+    // ---- Drag-to-pan the timeline horizontally (mouse AND touch) ----
+    // Direct response to "I want to be able to grab and move the timeline
+    // left and right to set the portion of automation I see on screen" —
+    // explicitly for both laptop and iPad use (a touch-only gesture would
+    // have left mouse/trackpad users without it). Single-finger/left-click
+    // drag is already claimed by point-add/move/marquee-select on the lane
+    // canvases and by punch-range-select on the ruler, so:
+    //   - Touch: a SECOND finger pans (the standard one-finger-edits/
+    //     two-fingers-navigate disambiguation touch DAWs and map apps use).
+    //   - Mouse: the MIDDLE mouse button drags to pan (the standard
+    //     convention in Photoshop/Figma/Blender/etc. — zero collision with
+    //     left-click's existing point-editing meaning, no modifier key
+    //     required to discover it).
+    // Mouse/trackpad users also still have the scrollbar + shift+wheel
+    // from earlier work; this adds the explicit "grab and drag" gesture
+    // requested on top of those, not instead of them.
+    //
+    // Scoped to #timelineScroll itself (not an individual canvas) so it
+    // works uniformly whether the gesture starts over the ruler, an audio
+    // lane, or a motion lane. Directly sets scrollLeft (no momentum/
+    // inertia — a deliberate v1 scope choice, matching the "minimal but
+    // correct" bar the rest of this touch work has held to) so the
+    // visible time window tracks the drag 1:1.
+    const scrollEl = () => container().parentElement; // #timelineScroll
+    let panDrag = null; // {startScrollLeft, startX}
+    function twoFingerMidX(touches) {
+      return (touches[0].clientX + touches[1].clientX) / 2;
+    }
+    scrollEl().addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 2) { panDrag = null; return; }
+      e.preventDefault();
+      panDrag = { startScrollLeft: scrollEl().scrollLeft, startX: twoFingerMidX(e.touches) };
+    }, { passive: false });
+    scrollEl().addEventListener('touchmove', (e) => {
+      if (!panDrag || e.touches.length !== 2) return;
+      e.preventDefault();
+      scrollEl().scrollLeft = panDrag.startScrollLeft - (twoFingerMidX(e.touches) - panDrag.startX);
+    }, { passive: false });
+    function endPanDrag() { panDrag = null; }
+    scrollEl().addEventListener('touchend', endPanDrag);
+    scrollEl().addEventListener('touchcancel', endPanDrag);
+    // Middle-mouse-button drag — button index 1. mousedown fires on
+    // whatever element is directly under the cursor (could be a canvas),
+    // so this is registered on #timelineScroll to catch it regardless,
+    // and does NOT call the canvas's own point-editing logic since this
+    // is a wholly separate listener/button, not a left-click.
+    scrollEl().addEventListener('mousedown', (e) => {
+      if (e.button !== 1) return;
+      e.preventDefault();
+      panDrag = { startScrollLeft: scrollEl().scrollLeft, startX: e.clientX };
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (!panDrag || panDrag.startX === undefined) return;
+      // Reuse the same panDrag object shape but distinguish from a
+      // touch-originated drag (which is always ended by touchend before
+      // any mouse event could fire) — safe to share since the two input
+      // types can't be mid-drag simultaneously in practice.
+      scrollEl().scrollLeft = panDrag.startScrollLeft - (e.clientX - panDrag.startX);
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 1) panDrag = null;
+    });
+
     // Ruler click = seek (unchanged); ruler drag = select a punch segment.
     // A plain click (no movement) still seeks, matching prior behavior.
     rulerCanvas().addEventListener('mousedown', (e) => {
@@ -317,6 +380,7 @@ const Timeline = (() => {
     // Touch equivalent of the ruler mousedown above — same state object,
     // resolved by the shared touchmove/touchend pair registered below.
     rulerCanvas().addEventListener('touchstart', (e) => {
+      if (e.touches.length >= 2) { rulerDrag = null; return; } // reserved for timeline pan, see above
       const touch = e.touches[0];
       if (!touch) return;
       e.preventDefault();
@@ -1200,6 +1264,11 @@ const Timeline = (() => {
     // style.css's ".track-lane canvas" rule) together stop iOS
     // Safari's native page-pan from competing with the drag.
     canvas.addEventListener('touchstart', (e) => {
+      // Two-finger touches are reserved for timeline pan (see init()'s
+      // scrollEl() touchstart/touchmove pair) — back off entirely so a
+      // pan gesture that happens to start over a canvas doesn't ALSO
+      // register as a point-add/drag using the first finger's position.
+      if (e.touches.length >= 2) { dragState = null; pendingAdd = null; return; }
       const touch = e.touches[0];
       if (!touch) return;
       e.preventDefault();

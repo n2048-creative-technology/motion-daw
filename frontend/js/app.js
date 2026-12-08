@@ -7,6 +7,14 @@
   let learnArmedTrackId = null;
   let midiRequested = false;
   let rafId = null;
+  // Fetched once from /api/limits in init() — see MOTION_TRACK_LIMIT's
+  // definition in server/project-store.js for the full bandwidth/
+  // rendering/recording justification. 16 is a safe fallback matching the
+  // server's default in case the fetch somehow fails before the real
+  // value arrives (e.g. offline-first load edge case); updateAddMotion
+  // TrackButton() always reads this variable, never a separate hardcoded
+  // number, so there is exactly one source of truth once init() resolves.
+  let motionTrackLimit = 16;
   // ---------------------------------------------------------------------
   // TAPE-STYLE PROGRESSIVE ERASURE (live preview) — supersedes the
   // previous pass's "clear the whole relevant window instantly at the
@@ -1004,8 +1012,8 @@
   function updateAddMotionTrackButton() {
     const btn = el('btnAddMotionTrack');
     const count = project ? project.motionTracks.length : 0;
-    btn.disabled = count >= 8;
-    btn.title = count >= 8 ? 'Max 8 motion tracks reached' : '';
+    btn.disabled = count >= motionTrackLimit;
+    btn.title = count >= motionTrackLimit ? `Max ${motionTrackLimit} motion tracks reached` : '';
   }
 
   function escapeHtml(s) { return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
@@ -1045,16 +1053,6 @@
     el('btnPause').addEventListener('click', pause);
     el('btnStop').addEventListener('click', stop);
     el('btnRecord').addEventListener('click', toggleRecord);
-    // On-screen jog buttons — the SAME nudgePlayhead() the arrow-key
-    // shortcuts call (see handleKeydown). Keyboard-only jogging was a
-    // real gap on iPad: there's no arrow-key row without an external
-    // keyboard attached, so touch users had no way to jog/scrub at all
-    // despite the keyboard shortcut existing. These give touch parity
-    // with ←/→ and Shift+←/→, always visible in the transport bar.
-    el('btnJogBack').addEventListener('click', () => nudgePlayhead(-JOG_STEP_FINE));
-    el('btnJogFwd').addEventListener('click', () => nudgePlayhead(JOG_STEP_FINE));
-    el('btnJogBackCoarse').addEventListener('click', () => nudgePlayhead(-JOG_STEP_COARSE));
-    el('btnJogFwdCoarse').addEventListener('click', () => nudgePlayhead(JOG_STEP_COARSE));
     el('mixerToggle').addEventListener('change', (e) => Mixer.setVisible(e.target.checked));
 
     el('punchInInput').addEventListener('change', applyPunchFieldsToTimeline);
@@ -1275,6 +1273,15 @@
   async function init() {
     wireUi();
     Ws.connect();
+    try {
+      const limits = await Api.getLimits();
+      if (limits && typeof limits.motionTrackLimit === 'number') motionTrackLimit = limits.motionTrackLimit;
+    } catch (e) {
+      // Non-fatal — keep the 16 fallback declared above; updateAddMotion
+      // TrackButton() still works correctly, just against the fallback
+      // value until a retry (e.g. next page load) succeeds.
+      console.error('failed to fetch /api/limits, using fallback motionTrackLimit', e);
+    }
     await refreshProjectList();
     // BUG FIX: the "Run on device" playback-service panel's project
     // dropdown (#playbackServiceProjectSelect) was wired up with a

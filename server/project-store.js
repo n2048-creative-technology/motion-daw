@@ -47,6 +47,45 @@ for (const dir of [DATA_DIR, AUDIO_DIR, EXPORTS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
+// ---------------------------------------------------------------------------
+// MOTION_TRACK_LIMIT: raised from the original hardcoded 8 after Mauricio
+// asked for the limit to be removed and a new one calculated from the
+// actual bandwidth/rendering/recording constraints involved, rather than
+// picked arbitrarily. Investigated and measured directly (not guessed)
+// before choosing 16 — see the Servo Web DAW README's "Motion track limit
+// raised to 16" section for the full writeup; summary of the findings:
+//
+//   - Serial (115200 baud to the ESP32 Master): NOT driven by motion-track
+//     count directly. computeMoveCommands() (server/curve.js) groups
+//     tracks by hardwareTarget.nodeId before transmission — a track with
+//     no hardwareTarget assigned sends nothing to serial, ever, and two
+//     tracks sharing a node (x+y axes) merge into ONE move command. Worst
+//     case (every track its own node, max-precision 2-axis values, the
+//     20Hz serial ticker) comfortably supports ~16 distinct simultaneous
+//     nodes without saturating the port — the protocol itself allows node
+//     ids 0-250, so this was never the real ceiling.
+//   - WS bandwidth (recording_sample broadcast): ~100 kbit/sec even at 32
+//     tracks recording simultaneously at the existing 30-samples/sec
+//     capture cap — trivial on localhost/Tailscale, not a constraint.
+//   - Canvas redraw cost (frontend): measured directly via a headless
+//     browser against a REAL worst-case dense curve (1800 points, a full
+//     60s pass at the 30/sec cap) — 0.31ms per single-track redraw.
+//     Comfortably supports 50+ simultaneous tracks within a 60fps frame
+//     budget; reconciling against the ALREADY-documented 8-track
+//     empirical finding elsewhere in this codebase (server/index.js's
+//     30-samples/sec throttle comment) confirms canvas redraw was never
+//     actually the bottleneck even at 8 — the historical "super slow"
+//     problem was UNCAPPED raw MIDI rate (200+/sec), already fixed by
+//     that same 30Hz cap, which this new limit does not touch.
+//
+// 16 was chosen (not a far larger number the math would technically
+// allow) because it's the practical ceiling for Mauricio's actual two
+// supported controllers (Korg nanoKONTROL + AKAI MidiMix) used together —
+// double the old default-project auto-created count, comfortably inside
+// every measured constraint above with real headroom to spare.
+// ---------------------------------------------------------------------------
+const MOTION_TRACK_LIMIT = 16;
+
 function projectPath(id) {
   return path.join(DATA_DIR, `${id}.json`);
 }
@@ -283,7 +322,9 @@ function deleteAudioTrack(doc, trackId) {
 // ---- Motion tracks ----
 
 function addMotionTrack(doc, { name, color, min, max }) {
-  if (doc.motionTracks.length >= 8) throw new Error('max 8 motion tracks');
+  // MOTION_TRACK_LIMIT (see its own definition + full justification
+  // comment above) replaces the old hardcoded "8".
+  if (doc.motionTracks.length >= MOTION_TRACK_LIMIT) throw new Error(`max ${MOTION_TRACK_LIMIT} motion tracks`);
   const track = {
     id: uuidv4(),
     name: name || `Motion ${doc.motionTracks.length + 1}`,
@@ -341,4 +382,5 @@ module.exports = {
   addMotionTrack,
   findMotionTrack,
   findAudioTrack,
+  MOTION_TRACK_LIMIT,
 };
