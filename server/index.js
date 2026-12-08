@@ -769,52 +769,85 @@ function handleIncomingMidiCc(msg) {
       // full curve redraw) and was not implicated in the reported
       // slowdown, so it's left at full hardware rate for maximum meter
       // responsiveness. 30/sec means one accepted sample every ~33.3ms;
-      // anything arriving sooner is simply dropped for capture purposes
-      // (the physical fader keeps moving in reality — we're just
-      // sampling it at a fixed cadence instead of raw MIDI rate).
+      // anything arriving sooner is held (newest wins) and committed at the
+      // end of the window — see the trailing-edge flush below — so the
+      // fader is sampled at a fixed cadence but its final resting value
+      // is never lost.
       const SAMPLE_INTERVAL_MS = 1000 / 30;
-      if (rec.lastAcceptedAtMs !== null && (nowMs - rec.lastAcceptedAtMs) < SAMPLE_INTERVAL_MS) {
-        continue;
-      }
       const value = rec.min + (msg.value / 127) * (rec.max - rec.min);
-      // Value-based no-op filter (on top of the time-based 30Hz cap above):
-      // if the control genuinely hasn't moved since the last ACCEPTED
-      // sample, there's nothing new to capture or redraw — skip without
-      // even advancing the throttle clock, so the next real movement is
-      // judged against the last REAL change, not this no-op tick. This is
-      // the low-risk "compress the datastream" improvement from req #2
-      // (see README \"Realtime datastream — what was/wasn't done\" for the
-      // other options considered and why they weren't adopted).
-      if (typeof rec.lastAcceptedValue === 'number' && value === rec.lastAcceptedValue) {
+      if (rec.lastAcceptedAtMs !== null && (nowMs - rec.lastAcceptedAtMs) < SAMPLE_INTERVAL_MS) {
+        // TRAILING-EDGE FLUSH: don't just drop a throttled sample. Keep the
+        // newest one as rec.pending and commit it once the 33ms window has
+        // elapsed (or at finalize, whichever comes first). Without this, the
+        // LAST CC of a gesture was lost whenever it landed inside the window
+        // of the previous accepted sample, so the recorded curve ended at a
+        // value the fader never rested at (found in a browser E2E pass:
+        // faders dragged to ~176 recorded a final value of ~169).
+        rec.pending = { t, value };
+        if (!rec.pendingTimer) {
+          const wait = Math.max(0, SAMPLE_INTERVAL_MS - (nowMs - rec.lastAcceptedAtMs));
+          rec.pendingTimer = setTimeout(() => {
+            rec.pendingTimer = null;
+            if (transport.activeRecorders.get(rec.trackId) !== rec) return; // pass ended / track disarmed
+            flushPendingSample(rec, Date.now());
+          }, wait);
+        }
         continue;
       }
-      // Gap-fill: before this pass's FIRST real sample for this track, hold
-      // flat at the control's last-known position (from any prior
-      // interaction — live meter, earlier pass, etc.) rather than leaving
-      // old pre-existing curve data dangling in the about-to-be-overwritten
-      // window, or snapping from nothing straight to this first real value.
-      if (!rec.seeded) {
-        rec.seeded = true;
-        if (typeof rec.windowStart === 'number' && t > rec.windowStart) {
-          const heldValue = rec.gapFillValue !== null && rec.gapFillValue !== undefined
-            ? rec.gapFillValue
-            : value; // no last-known value AND no prior curve data: hold at this first real value itself (flat zero-length gap)
-          rec.samples.push({ t: rec.windowStart, v: heldValue });
-          rec.liveValue = heldValue;
-          broadcast({ type: 'recording_sample', trackId: rec.trackId, t: rec.windowStart, v: heldValue });
-        }
-      }
-      rec.samples.push({ t, v: value });
-      rec.lastAcceptedAtMs = nowMs;
-      rec.lastAcceptedValue = value;
-      // Latest accepted LIVE sample value, read by startSerialTicker() so
-      // real hardware follows this fader gesture in near-real-time WHILE
-      // it's being recorded, not just on the next tick after finalize —
-      // see README "Live hardware drive during recording".
-      rec.liveValue = value;
-      broadcast({ type: 'recording_sample', trackId: rec.trackId, t, v: value });
+      rec.pending = null; // superseded by this newer, accepted sample
+      acceptRecorderSample(rec, t, value, nowMs);
     }
   }
+}
+
+// Commits a throttled-and-held sample (see the trailing-edge flush in
+// handleIncomingMidiCc). Called from the hold timer and from finalize.
+function flushPendingSample(rec, nowMs) {
+  if (rec.pendingTimer) { clearTimeout(rec.pendingTimer); rec.pendingTimer = null; }
+  const p = rec.pending;
+  rec.pending = null;
+  if (p) acceptRecorderSample(rec, p.t, p.value, nowMs);
+}
+
+// Accepts one capture sample into a recorder (after the 30/sec throttle
+// has decided it may pass): no-op filter, gap-fill seeding, push + broadcast.
+function acceptRecorderSample(rec, t, value, nowMs) {
+  // Value-based no-op filter (on top of the time-based 30Hz cap above):
+  // if the control genuinely hasn't moved since the last ACCEPTED
+  // sample, there's nothing new to capture or redraw — skip without
+  // even advancing the throttle clock, so the next real movement is
+  // judged against the last REAL change, not this no-op tick. This is
+  // the low-risk "compress the datastream" improvement from req #2
+  // (see README \"Realtime datastream — what was/wasn't done\" for the
+  // other options considered and why they weren't adopted).
+  if (typeof rec.lastAcceptedValue === 'number' && value === rec.lastAcceptedValue) {
+    return;
+  }
+  // Gap-fill: before this pass's FIRST real sample for this track, hold
+  // flat at the control's last-known position (from any prior
+  // interaction — live meter, earlier pass, etc.) rather than leaving
+  // old pre-existing curve data dangling in the about-to-be-overwritten
+  // window, or snapping from nothing straight to this first real value.
+  if (!rec.seeded) {
+    rec.seeded = true;
+    if (typeof rec.windowStart === 'number' && t > rec.windowStart) {
+      const heldValue = rec.gapFillValue !== null && rec.gapFillValue !== undefined
+        ? rec.gapFillValue
+        : value; // no last-known value AND no prior curve data: hold at this first real value itself (flat zero-length gap)
+      rec.samples.push({ t: rec.windowStart, v: heldValue });
+      rec.liveValue = heldValue;
+      broadcast({ type: 'recording_sample', trackId: rec.trackId, t: rec.windowStart, v: heldValue });
+    }
+  }
+  rec.samples.push({ t, v: value });
+  rec.lastAcceptedAtMs = nowMs;
+  rec.lastAcceptedValue = value;
+  // Latest accepted LIVE sample value, read by startSerialTicker() so
+  // real hardware follows this fader gesture in near-real-time WHILE
+  // it's being recorded, not just on the next tick after finalize —
+  // see README "Live hardware drive during recording".
+  rec.liveValue = value;
+  broadcast({ type: 'recording_sample', trackId: rec.trackId, t, v: value });
 }
 
 // ---------------------------------------------------------------------------
@@ -1243,6 +1276,7 @@ function finalizeRecorders() {
   const punchActive = transport.punchIn !== null && transport.punchOut !== null;
   if (doc) {
     for (const rec of transport.activeRecorders.values()) {
+      flushPendingSample(rec, Date.now()); // don't lose a held trailing sample
       if (rec.samples.length === 0) continue;
       // NO SIMPLIFICATION ON FINALIZE (reverses the previous pass's
       // resampleToPoints(..., {epsilon: 0.0003}) call entirely, per
