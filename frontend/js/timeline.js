@@ -316,6 +316,35 @@ const Timeline = (() => {
     const fitBtn = document.getElementById('btnFitAll');
     if (fitBtn) fitBtn.addEventListener('click', fitAll);
 
+    // ---- Always-visible horizontal scrollbar <-> #timelineScroll sync ----
+    // "Make the horizontal scrollbar for the time always visible as part
+    // of the GUI design" + "I prefer having the time scrollbar on top of
+    // the time scale, not at the bottom" — #timelineHScrollbar (see its
+    // own CSS/HTML comments) is a separate scrollable strip positioned
+    // above the ruler; this keeps its scrollLeft and #timelineScroll's
+    // real scrollLeft mirroring each other continuously, in BOTH
+    // directions, with a reentrancy guard (`syncingScroll`) so the two
+    // 'scroll' listeners don't ping-pong each other into an infinite
+    // feedback loop (each one setting the other's scrollLeft would
+    // otherwise re-trigger that other element's own 'scroll' event).
+    const hScrollbar = document.getElementById('timelineHScrollbar');
+    const realScrollEl = () => container().parentElement; // #timelineScroll
+    let syncingScroll = false;
+    if (hScrollbar) {
+      hScrollbar.addEventListener('scroll', () => {
+        if (syncingScroll) return;
+        syncingScroll = true;
+        realScrollEl().scrollLeft = hScrollbar.scrollLeft;
+        syncingScroll = false;
+      });
+      realScrollEl().addEventListener('scroll', () => {
+        if (syncingScroll) return;
+        syncingScroll = true;
+        hScrollbar.scrollLeft = realScrollEl().scrollLeft;
+        syncingScroll = false;
+      });
+    }
+
     // ---- Drag-to-pan the timeline horizontally (mouse AND touch) ----
     // Direct response to "I want to be able to grab and move the timeline
     // left and right to set the portion of automation I see on screen" —
@@ -778,43 +807,25 @@ const Timeline = (() => {
     container().innerHTML = '';
     container().style.width = totalWidth + 'px';
 
-    // Pinned audio tracks render FIRST, ahead of everything else,
-    // regardless of their position in project.audioTracks itself — this
-    // is what makes position:sticky (see .track-row.pinned in style.css)
-    // actually keep them visually anchored at the very top of
-    // #timelineScroll's vertical scroll: sticky only works correctly
-    // when the sticky elements are contiguous and at the start of their
-    // scroll container, otherwise an unpinned row ABOVE a pinned one
-    // would still scroll out of view first, defeating the point. The
-    // underlying project.audioTracks array order (used for move-up/
-    // move-down reordering among themselves) is untouched — this is a
-    // pure DISPLAY-order concern, resolved fresh on every render().
-    const pinnedAudio = project.audioTracks.filter((t) => t.pinned);
-    const unpinnedAudio = project.audioTracks.filter((t) => !t.pinned);
-    pinnedAudio.forEach((track) => container().appendChild(renderAudioTrack(track, totalWidth)));
-    unpinnedAudio.forEach((track) => container().appendChild(renderAudioTrack(track, totalWidth)));
+    project.audioTracks.forEach((track) => container().appendChild(renderAudioTrack(track, totalWidth)));
     project.motionTracks.forEach((track) => container().appendChild(renderMotionTrack(track, totalWidth)));
 
     drawRuler();
     updatePunchOverlay();
-    updatePinnedRowOffsets();
+    syncHScrollbarWidth(totalWidth);
   }
 
-  // Sets each .track-row.pinned's CSS `top` to its correct cumulative
-  // sticky offset: the first pinned row sticks directly below the
-  // ruler (top = ruler's real rendered height, NOT a hardcoded 28 —
-  // see its own comment in style.css for why), the second pinned row
-  // (if any) sticks below the first pinned row's own height, and so
-  // on. Must run AFTER the rows are in the DOM (offsetHeight needs
-  // layout) — called at the end of render(), not before.
-  function updatePinnedRowOffsets() {
-    const rulerH = rulerCanvas() ? rulerCanvas().offsetHeight : 28;
-    let cumulativeTop = rulerH;
-    const pinnedRows = container().querySelectorAll('.track-row.pinned');
-    pinnedRows.forEach((row) => {
-      row.style.top = cumulativeTop + 'px';
-      cumulativeTop += row.offsetHeight;
-    });
+  // Keeps the always-visible custom scrollbar's inner content div
+  // exactly as wide as the real timeline content (#tracksContainer's
+  // totalWidth) — this is what gives #timelineHScrollbar the same
+  // scrollable range as #timelineScroll itself, so dragging its thumb
+  // all the way across pans exactly as far as the real content allows,
+  // no more, no less. Called on every render() (horizontal zoom and
+  // duration changes both go through render(), so this never drifts
+  // out of sync with either).
+  function syncHScrollbarWidth(totalWidth) {
+    const content = document.getElementById('timelineHScrollbarContent');
+    if (content) content.style.width = (totalWidth + TRACK_HEAD_WIDTH) + 'px';
   }
 
   function drawRuler() {
@@ -906,7 +917,7 @@ const Timeline = (() => {
   // ---- Audio track row ----
   function renderAudioTrack(track, totalWidth) {
     const row = document.createElement('div');
-    row.className = 'track-row audio-track' + (track.pinned ? ' pinned' : '');
+    row.className = 'track-row audio-track';
     row.dataset.trackId = track.id;
 
     const collapsed = isCollapsed(track.id);
@@ -937,31 +948,18 @@ const Timeline = (() => {
           <button data-action="delete" style="font-size:11px;color:#e15555">Delete track</button>
         </div>
       </div>
-      <div class="row">
-        <label style="font-size:11px" title="Mute: excludes this track from Web Audio playback"><input type="checkbox" data-field="muted" ${track.muted ? 'checked' : ''}/> Mute</label>
-      </div>
-      <div class="row">
-        <label style="font-size:11px" title="Pin: keeps this track visible at the top while scrolling the vertical track stack"><input type="checkbox" data-field="pinned" ${track.pinned ? 'checked' : ''}/> Pin</label>
-      </div>
     `;
     head.querySelector('[data-action="toggle-collapse"]').addEventListener('click', () => toggleCollapsed(track.id));
     head.querySelector('[data-action="edit-track"]').addEventListener('click', () => openTrackEditModal('audio', track));
     head.querySelector('[data-action="move-up"]').addEventListener('click', () => onChange('audio-reorder', track.id, { direction: 'up' }));
     head.querySelector('[data-action="move-down"]').addEventListener('click', () => onChange('audio-reorder', track.id, { direction: 'down' }));
-    head.querySelector('[data-field="muted"]').addEventListener('change', (e) => {
-      track.muted = e.target.checked;
-      onChange('audio', track.id, { muted: track.muted });
-    });
-    head.querySelector('[data-field="pinned"]').addEventListener('change', (e) => {
-      track.pinned = e.target.checked;
-      onChange('audio', track.id, { pinned: track.pinned });
-    });
     const deleteBtn = head.querySelector('[data-action="delete"]');
     if (deleteBtn) deleteBtn.addEventListener('click', () => {
       // Same confirm-then-delete pattern as motion tracks' "Delete track"
       // button — deleting also removes every one of this track's
       // clips' audio files on disk (server-side, see
       // project-store.js's deleteAudioTrack).
+
       if (confirm(`Delete audio track "${track.name}"? This also removes all ${(track.clips || []).length} of its audio clip(s).`)) onChange('audio-delete', track.id, {});
     });
     const addClipBtn = head.querySelector('[data-action="add-clip"]');

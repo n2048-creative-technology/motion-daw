@@ -2892,3 +2892,56 @@ Required a production server restart (new backend routes + the
 migration only runs inside `loadProject()`) — confirmed both HTTP/HTTPS
 back up afterward.
 
+## Mute/Pin removed from audio tracks; mp3 upload support; always-visible horizontal scrollbar
+
+Three smaller follow-up requests landed together.
+
+**Mute and Pin removed from audio tracks** — both controls (and their
+whole underlying mechanism: `track.muted`/`track.pinned` fields, the
+PATCH whitelist entries, the sticky-positioning logic that made a
+pinned row stick to the top while scrolling, and `AudioEngine`'s
+per-track `GainNode`/mute plumbing) removed per explicit request. Every
+loaded clip's Web Audio source now connects straight to
+`ctx.destination`. Motion tracks' own separate `muted` field (hardware-
+output mute during live playback/recording) is untouched — this only
+ever applied to audio tracks.
+
+**WAV and MP3 upload** — the audio file `<input accept>` only ever
+listed `.wav`; the server itself never restricted upload type (no
+`fileFilter` on its multer config). Added MP3 mime types/extension to
+the `accept` attribute so the browser's native file picker shows both
+without the user having to override the file-type filter manually.
+
+**Always-visible horizontal scrollbar, above the ruler** — explicit
+placement preference: "I prefer having the time scrollbar on top of the
+time scale, not at the bottom." `#timelineScroll`'s native browser
+scrollbar only ever renders at the very bottom of the scrollable
+content (below every track row) and, on most desktop OSes, only appears
+on hover/interaction rather than staying permanently visible — neither
+satisfies "always visible as part of the GUI design." Built a separate
+thin strip (`#timelineHScrollbar`) positioned between the toolbar and
+the ruler, with `overflow-x: scroll` (not `auto`) forcing its scrollbar
+track to always render; its inner content div's width is kept in sync
+with the real timeline's full content width on every `render()`
+(`syncHScrollbarWidth()`), and its `scrollLeft` is kept bidirectionally
+mirrored with `#timelineScroll`'s real `scrollLeft` via a pair of
+`scroll` listeners with a reentrancy guard (`syncingScroll`) so the two
+don't ping-pong each other into an infinite feedback loop.
+
+**Verified**:
+- Audio track head, inspected via the real DOM after creating a track
+  through the real upload flow: no `muted`/`pinned` checkboxes present,
+  created track object has no `muted`/`pinned` fields at all.
+- Scrollbar layout: measured real `getBoundingClientRect()`s confirmed
+  the scrollbar sits strictly between the toolbar (ends) and the ruler
+  (begins) — not just visually eyeballed. Also confirmed via screenshot.
+- Scrollbar sync: scrolled the real `#timelineScroll` to `300px`,
+  confirmed the scrollbar's `scrollLeft` followed to `300`; scrolled the
+  scrollbar to `150px`, confirmed `#timelineScroll` followed to `150` —
+  both directions genuinely wired, not just one-way.
+
+Required a production server restart (mute/pin removal touches the PATCH
+route's field whitelist and `addAudioTrack`'s default shape) — confirmed
+both HTTP/HTTPS back up and both live projects' data untouched
+afterward.
+

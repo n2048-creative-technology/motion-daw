@@ -196,6 +196,24 @@
         <button id="btnDeleteSelected" title="Delete every currently-selected point (Delete/Backspace)" disabled>Delete selected</button>
         <button id="btnTouchMultiSelect" title="Touch-only multi-select: while ON, tapping a point ADDS it to the current selection instead of replacing it (the touch equivalent of holding Shift/Ctrl while clicking)">Multi-select</button>
       </div>
+      <!-- Always-visible horizontal time scrollbar, placed ABOVE the ruler/
+           time scale (explicit preference: "I prefer having the time
+           scrollbar on top of the time scale, not at the bottom"). A
+           custom scrollbar rather than relying on the browser's native
+           one on #timelineScroll — native scrollbars (a) only appear at
+           the very bottom of the scrollable area, which on this page is
+           below every track row, not above the ruler, and (b) on most
+           desktop OSes auto-hide until you actually scroll/hover, which
+           defeats "always visible as part of the GUI design". This is a
+           thin div whose own overflow-x:scroll area mirrors
+           #timelineScroll's real scrollable width — see timeline.js's
+           syncHScrollbarWidth()/wiring in init() for the bidirectional
+           scrollLeft sync that keeps the two in lockstep either
+           direction (dragging this bar scrolls the timeline, and
+           scrolling/panning the timeline moves this bar's thumb). -->
+      <div id="timelineHScrollbar" title="Drag to scroll the timeline horizontally">
+        <div id="timelineHScrollbarContent"></div>
+      </div>
       <div id="timelineScroll">
         <canvas id="rulerCanvas" height="28"></canvas>
         <div id="tracksContainer"></div>
@@ -206,8 +224,12 @@
 
   <div id="mixerPanel" class="mixer-panel"></div>
 
-  <!-- Hidden file inputs for audio load/replace -->
-  <input type="file" id="audioFileInput" accept="audio/wav,audio/x-wav,.wav" style="display:none" />
+  <!-- Hidden file inputs for audio load/replace. "Allow add audio clips
+       as wav or mp3" — accept both; the server itself has never
+       restricted upload file type (no fileFilter on its multer config,
+       see server/index.js), this `accept` attribute is purely what the
+       browser's native file picker defaults to showing/allowing. -->
+  <input type="file" id="audioFileInput" accept="audio/wav,audio/x-wav,.wav,audio/mpeg,audio/mp3,.mp3" style="display:none" />
 
   <!-- Track edit / point edit popovers -->
   <div id="pointEditor" class="popover" style="display:none">

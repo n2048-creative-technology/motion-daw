@@ -162,8 +162,6 @@
     el('projectSelect').value = id;
     Ws.send({ type: 'select_project', projectId: id });
     await loadAudioBuffers();
-    // apply persisted per-track audio mute to the (just-loaded) AudioEngine buffers
-    for (const track of project.audioTracks) AudioEngine.setMuted(track.id, !!track.muted);
     Timeline.setProject(project);
     Timeline.setDuration(Math.max(AudioEngine.longestDuration(), maxCurveTime() + 5, 60));
     // Reset zoom to an optimum fit on load, rather than leaving whatever
@@ -289,17 +287,6 @@
       switch (kind) {
         case 'audio':
           await Api.patchAudioTrack(project.id, trackId, data);
-          if (data.muted !== undefined) AudioEngine.setMuted(trackId, data.muted);
-          // Pinning changes which rows render first + whether a row gets
-          // the sticky .pinned class/top offset (see Timeline.render()'s
-          // pinnedAudio/unpinnedAudio split) — needs a real re-render,
-          // not just the persisted flag, or the checkbox would show
-          // checked but the track wouldn't actually move to the top /
-          // become sticky until some OTHER change happened to trigger a
-          // render. Scoped to only when pinned is actually part of this
-          // patch, same discipline as the muted/name/color checks above
-          // — avoids a redundant re-render on, say, a mute-only change.
-          if (data.pinned !== undefined) Timeline.render();
           break;
         case 'audio-marker-add': {
           const marker = await Api.addAudioMarker(project.id, trackId, data.time, data.label);

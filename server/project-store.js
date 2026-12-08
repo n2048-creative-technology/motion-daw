@@ -339,17 +339,11 @@ function addAudioTrack(doc, { name, color, fileName }) {
     filePath: fileName || null,
     clips: fileName ? [{ id: uuidv4(), fileName, filePath: fileName, startTime: 0 }] : [],
     markers: [],
-    muted: false, // per-track mute, excludes this track's buffer from Web Audio playback
-    // "allow pinning an audio [track] to stay visible when scrolling" —
-    // pinned tracks render first (see server/index.js reorder route +
-    // timeline.js's render()) and get position:sticky (see style.css's
-    // .track-row.pinned) so they stay visible at the top of
-    // #timelineScroll's vertical scroll regardless of where you've
-    // scrolled to. Motion tracks don't get this field — the request was
-    // specifically about audio tracks (e.g. keeping a reference/guide
-    // track like a metronome or dialogue reference always visible while
-    // scrolling through a long stack of motion tracks below it).
-    pinned: false,
+    // No mute/pin on audio tracks (removed per explicit request — see
+    // this function's git history for the previous `muted`/`pinned`
+    // fields if ever needed again). Motion tracks keep their own
+    // separate `muted` field (hardware-output mute during live
+    // playback/recording) — untouched by this removal.
   };
   doc.audioTracks.push(track);
   return track;

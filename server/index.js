@@ -183,7 +183,7 @@ app.patch('/api/projects/:id/audio-tracks/:trackId', (req, res) => {
   if (!doc) return res.status(404).json({ error: 'not found' });
   try {
     const track = store.findAudioTrack(doc, req.params.trackId);
-    Object.assign(track, pick(req.body, ['name', 'color', 'muted', 'pinned']));
+    Object.assign(track, pick(req.body, ['name', 'color']));
     store.saveProject(doc);
     res.json(track);
   } catch (e) {

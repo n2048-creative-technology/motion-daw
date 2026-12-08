@@ -198,6 +198,21 @@ select, input {
 #timelineToolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--bg2); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .spacer { flex: 1; }
 
+/* Always-visible horizontal time scrollbar, ABOVE the ruler/time scale
+   (explicit preference, not the browser's native scrollbar at the
+   bottom of #timelineScroll — see index.html's own comment on this
+   element for the full reasoning). flex:none + a fixed height keeps it
+   a thin permanent strip; overflow-x:scroll (not auto) is what forces
+   the scrollbar track to always render even when content fits (most
+   desktop browsers only show overflow:auto's scrollbar on
+   hover/interaction otherwise). #timelineHScrollbarContent's width is
+   set from JS to match #tracksContainer's actual full content width
+   (see timeline.js's syncHScrollbar()) — it has no visible content of
+   its own, it's purely there to give the scroll area something to
+   scroll, exactly mirroring how far #timelineScroll itself can scroll. */
+#timelineHScrollbar { flex: none; height: 14px; overflow-x: scroll; overflow-y: hidden; background: var(--bg2); border-bottom: 1px solid var(--border); }
+#timelineHScrollbarContent { height: 1px; }
+
 /* flex:1 + overflow:auto needs min-height:0 on every ancestor in the flex
    chain, or the browser grows the box to fit content instead of scrolling
    it — without this, only the first track row was ever visible. */
@@ -219,22 +234,6 @@ select, input {
 #tracksContainer { position: relative; }
 
 .track-row { display: flex; border-bottom: 1px solid var(--border); position: relative; }
-/* "Allow pinning an audio [track] to stay visible when scrolling" — a
-   pinned row sticks to the top of #timelineScroll's vertical scroll,
-   directly below #rulerCanvas (which is itself sticky at top:0,
-   z-index:5 — see its own rule above). `top` is set from JS per row
-   (see timeline.js's updatePinnedRowOffsets(), called after every
-   render()) rather than a fixed value here, because the ruler's real
-   rendered height changes with vertical zoom (headScale()) — a
-   hardcoded top offset would drift out of sync and either leave a gap
-   or overlap the ruler at non-default zoom levels. Multiple pinned
-   rows stack correctly because each gets its own cumulative top offset
-   (first pinned row's own height added to the second's offset, etc.) —
-   also computed in that same JS function, not here. z-index:4 sits
-   between the ruler (5, always on top) and every normal row's implicit
-   stacking order, so a pinned row's lane content renders above
-   scrolled-past normal rows but never obscures the ruler itself. */
-.track-row.pinned { position: sticky; z-index: 4; background: var(--bg); }
 .track-head {
   width: 180px;
   flex: none;

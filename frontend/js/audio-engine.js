@@ -9,15 +9,15 @@
 // own startTime + duration, and play() schedules each clip to start at
 // its OWN point in time relative to the transport position, not
 // unconditionally at t=0 the way the old one-file-per-track model did.
-// Mute stays a per-TRACK concept (unchanged from before) — one shared
-// GainNode per track that every one of that track's clips' sources
-// connect through, so muting a track silences all its clips together.
+//
+// NO per-track mute: audio tracks no longer have a mute control (removed
+// along with Pin, per explicit request — "remove the mute and pin from
+// audio tracks"). Every loaded clip's source connects straight to
+// ctx.destination with no GainNode/mute plumbing in between.
 const AudioEngine = (() => {
   let ctx = null;
   const clips = new Map(); // clipId -> { buf: AudioBuffer, trackId, startTime }
   let sources = new Map(); // clipId -> AudioBufferSourceNode (while playing)
-  let trackGains = new Map(); // trackId -> GainNode (while playing), lets mute toggle live
-  const mutedTracks = new Set(); // trackId set, excluded from audible output
   let startedAtCtxTime = 0; // ctx.currentTime when play started
   let startedAtPosition = 0; // transport position (s) at that moment
   let playing = false;
@@ -86,20 +86,6 @@ const AudioEngine = (() => {
       try { src.stop(); } catch (e) { /* already stopped */ }
     }
     sources = new Map();
-    trackGains = new Map();
-  }
-
-  // Per-track mute: excludes every clip belonging to that track from
-  // audible Web Audio output. Takes effect immediately if the track is
-  // currently playing (toggles the live GainNode to 0/1) and is honored
-  // on the next play() call either way (muted tracks aren't silenced by
-  // skipping scheduling — they're still scheduled at gain 0 — so
-  // un-muting mid-playback doesn't require a restart, it just raises
-  // that track's gain).
-  function setMuted(trackId, muted) {
-    if (muted) mutedTracks.add(trackId); else mutedTracks.delete(trackId);
-    const gainNode = trackGains.get(trackId);
-    if (gainNode) gainNode.gain.value = muted ? 0 : 1;
   }
 
   function play(fromPosition) {
@@ -108,23 +94,10 @@ const AudioEngine = (() => {
     stopSources();
     startedAtPosition = fromPosition;
     startedAtCtxTime = ctx.currentTime + 0.05; // small lookahead for scheduling accuracy
-    // One GainNode per track (not per clip) is created lazily as each
-    // track's first clip is scheduled below, so mute continues to be a
-    // single shared toggle across every clip on that track.
-    function gainForTrack(trackId) {
-      let g = trackGains.get(trackId);
-      if (!g) {
-        g = ctx.createGain();
-        g.gain.value = mutedTracks.has(trackId) ? 0 : 1;
-        g.connect(ctx.destination);
-        trackGains.set(trackId, g);
-      }
-      return g;
-    }
-    for (const [clipId, { buf, trackId, startTime }] of clips.entries()) {
+    for (const [clipId, { buf, startTime }] of clips.entries()) {
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(gainForTrack(trackId));
+      src.connect(ctx.destination);
       // Three cases relative to the transport position this play() call
       // starts from:
       //   1. The clip's whole span is in the past (startTime+duration <=
@@ -176,7 +149,7 @@ const AudioEngine = (() => {
 
   return {
     ensureCtx, loadClip, setClipStartTime, unloadClip, unloadTrack, getClipBuffer, longestDuration,
-    currentPosition, play, pause, stop, gotoPosition, setMuted,
+    currentPosition, play, pause, stop, gotoPosition,
     get isPlaying() { return playing; },
   };
 })();
