@@ -578,3 +578,28 @@ a { color: var(--accent); }
   .mixer-panel { justify-content: center; min-height: 130px; }
   .mixer-strip .fader-track { height: 80px; }
 }
+
+/* "On the mobile version of the gui, everything other than the tracks
+   and transport buttons should be hidden in a hamburger menu." A real
+   width-based breakpoint (NOT pointer:coarse, which also matches a
+   touch-capable 27" display -- this is specifically "mobile" as in
+   "narrow screen", and 720px comfortably separates a phone from an
+   iPad in either orientation already handled by the two rulesets
+   above). #btnHamburgerMenu's authoritative visibility rule lives
+   here; app.js's MobileMenu also toggles its inline style as a
+   defensive belt-and-suspenders in case matchMedia and this value
+   ever drift apart (see that module's comment), but this media query
+   is the one that actually matters day to day. */
+#btnHamburgerMenu { display: none; font-size: 18px; line-height: 1; padding: 6px 12px; }
+@media (max-width: 720px) {
+  #btnHamburgerMenu { display: inline-block; }
+}
+/* #mobileMenuBody receives #topbarTriggers/#timelineToolbar/
+   #transportExtras verbatim (see app.js's MobileMenu) -- each of
+   those groups is itself a flex-row in its normal desktop home, which
+   wraps awkwardly at native modal width. Stacking them as full-width
+   vertical blocks, each on its own row, reads far better in a narrow
+   popover than trying to preserve the horizontal-toolbar layout. */
+#mobileMenuBody { display: flex; flex-direction: column; gap: 14px; }
+#mobileMenuBody > * { display: flex !important; flex-direction: column; gap: 8px; align-items: stretch; }
+#mobileMenuBody .spacer, #mobileMenuBody .spacer-small { display: none; } /* flex-spacers are meaningless once stacked vertically */

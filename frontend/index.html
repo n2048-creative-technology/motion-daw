@@ -21,6 +21,27 @@
          space on narrow screens, and the app's identity doesn't need
          restating on every load. -->
 
+    <!-- "On the mobile version of the gui, everything other than the
+         tracks and transport buttons should be hidden in a hamburger
+         menu." Only visible below the mobile breakpoint (see style.css
+         #btnHamburgerMenu rule) — opens #mobileMenuModal, into which
+         app.js's MobileMenu module physically MOVES (not clones) every
+         non-track/non-transport control group: this topbar's own
+         trigger buttons (#topbarTriggers below), the whole timeline
+         toolbar (#timelineToolbar), and every transport-bar control
+         that isn't a transport button or the time display
+         (#transportExtras below). Moving the REAL elements (not
+         duplicating them) means every existing event listener/id
+         lookup in app.js and timeline.js keeps working completely
+         unchanged — the controls are just relocated in the DOM, not
+         reimplemented. See app.js's MobileMenu for the move/restore
+         logic and the empty <template id="..."> placeholder markers
+         left behind at each group's original position, used to put
+         everything back in the right place if the viewport is ever
+         resized back above the breakpoint (e.g. rotating a tablet,
+         resizing a desktop browser window). -->
+    <button id="btnHamburgerMenu" title="Menu">☰</button>
+
     <!-- Project / MIDI setup / Service-run are FLOATING MODALS, not inline
          expanding sections — a compact trigger button here opens an
          overlay (position:fixed, backdrop, centered) that sits ON TOP of
@@ -32,13 +53,26 @@
          secondary controls (dropdowns, Connect/Enable buttons, etc.) live
          inside the modal body. See #modalBackdrop / .modal-dialog below
          and app.js's openModal()/closeModal(). -->
-    <button id="btnOpenProjectModal" class="modal-trigger">📁 Project <span id="currentProjectLabel" class="status-text details-summary-status" style="font-weight:600;color:var(--accent)"></span></button>
-    <button id="btnOpenMidiModal" class="modal-trigger">🎛 MIDI/HW
-      <span id="serialStatus" class="status-pill offline details-summary-status">serial: offline</span>
-      <span id="midiStatus" class="status-pill offline details-summary-status">MIDI: not requested</span>
-    </button>
-    <button id="btnOpenServiceModal" class="modal-trigger">⚙ Service <span id="playbackServiceStatus" class="status-text details-summary-status"></span></button>
+    <div id="topbarTriggers" style="display:contents">
+      <button id="btnOpenProjectModal" class="modal-trigger">📁 Project <span id="currentProjectLabel" class="status-text details-summary-status" style="font-weight:600;color:var(--accent)"></span></button>
+      <button id="btnOpenMidiModal" class="modal-trigger">🎛 MIDI/HW
+        <span id="serialStatus" class="status-pill offline details-summary-status">serial: offline</span>
+        <span id="midiStatus" class="status-pill offline details-summary-status">MIDI: not requested</span>
+      </button>
+      <button id="btnOpenServiceModal" class="modal-trigger">⚙ Service <span id="playbackServiceStatus" class="status-text details-summary-status"></span></button>
+    </div>
+    <template id="topbarTriggersPlaceholder"></template>
   </header>
+
+  <!-- Hamburger menu body: starts EMPTY. #topbarTriggers, #timelineToolbar,
+       and #transportExtras are moved in here by app.js's MobileMenu
+       whenever the mobile breakpoint is active (and moved back out to
+       their placeholders above/below when it isn't) -- see the long
+       comment on #btnHamburgerMenu above for the full rationale. -->
+  <div id="mobileMenuModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Menu</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div id="mobileMenuBody"></div>
+  </div>
 
   <!-- Shared backdrop + three modal bodies. Only one is ever visible at a
        time (opening one auto-closes any other that happened to be open).
@@ -164,36 +198,53 @@
     <button id="btnGotoEnd" title="Go to end">⏭</button>
     <span id="timeDisplay">00:00.000</span>
     <span id="transportState" class="status-text">stopped</span>
-    <!-- "Is it possible for the web UI to actually play the audio tracks
-         as a mono mix without affecting how the files are played on the
-         [Pi] host?" — confirmed safe: there is no separate hardware-side
-         audio pipeline today, Web Audio in THIS browser tab is the only
-         place audio actually plays, so this is purely an additional
-         local playback mode with zero effect on anything else. Persists
-         per-browser via localStorage (see app.js), not per-project —
-         it's a personal listening preference, not project data, so it
-         deliberately does NOT get saved into the project JSON or synced
-         to any other viewer. -->
-    <label title="Sum all audio tracks to mono for playback in THIS browser only — a local listening preference, has no effect on the project file or any other viewer/output"><input type="checkbox" id="monoMixToggle" /> Mono mix</label>
 
-    <span class="punch-controls" title="Punch-in/out recording segment: drag on the ruler, or set exact times here">
-      <label>In <input id="punchInInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
-      <label>Out <input id="punchOutInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
-      <label>Pre-roll (s) <input id="prerollInput" type="number" step="0.1" min="0" value="2" style="width:55px" /></label>
-      <button id="btnClearPunch" title="Clear punch segment (record the whole pass, as before)">Clear punch</button>
-      <!-- Persistent, hard-to-miss punch-range status, placed right next
-           to the transport controls (not just the timeline-ruler overlay,
-           which can be scrolled out of view). Reflects Timeline's actual
-           internal punchIn/punchOut state at all times, via onPunchChange
-           — see app.js. A stale punch range left over from earlier
-           testing silently scopes recording capture to that tiny window;
-           this makes it impossible to miss that one is still active. -->
-      <span id="punchStatus" class="status-pill offline" title="Current punch-in/out recording window (off = full-pass record)">Punch: off</span>
-    </span>
+    <!-- "Everything other than the tracks and transport buttons should
+         be hidden in a hamburger menu" -- these are the transport-bar
+         controls that are NOT one of the 6 transport buttons above (and
+         not the time/state display, kept visible as essential at-a-
+         glance playback feedback): mono-mix toggle, punch in/out/pre-
+         roll, the Shortcuts popover trigger, and the Mixer visibility
+         toggle. #transportExtras (and everything inside it) gets moved
+         into the hamburger menu body on narrow viewports by app.js's
+         MobileMenu, and moved back here when the viewport widens again
+         -- see the #btnHamburgerMenu comment up in the header for the
+         full move/restore mechanism. display:contents so this wrapper
+         itself never affects the existing flex layout of #transportBar
+         while it's sitting back in its normal desktop position. -->
+    <div id="transportExtras" style="display:contents">
+      <!-- "Is it possible for the web UI to actually play the audio tracks
+           as a mono mix without affecting how the files are played on the
+           [Pi] host?" — confirmed safe: there is no separate hardware-side
+           audio pipeline today, Web Audio in THIS browser tab is the only
+           place audio actually plays, so this is purely an additional
+           local playback mode with zero effect on anything else. Persists
+           per-browser via localStorage (see app.js), not per-project —
+           it's a personal listening preference, not project data, so it
+           deliberately does NOT get saved into the project JSON or synced
+           to any other viewer. -->
+      <label title="Sum all audio tracks to mono for playback in THIS browser only — a local listening preference, has no effect on the project file or any other viewer/output"><input type="checkbox" id="monoMixToggle" /> Mono mix</label>
 
-    <span class="spacer"></span>
-    <button id="btnShortcuts" title="Keyboard shortcuts reference">⌨ Shortcuts</button>
-    <label><input type="checkbox" id="mixerToggle" checked /> Mixer</label>
+      <span class="punch-controls" title="Punch-in/out recording segment: drag on the ruler, or set exact times here">
+        <label>In <input id="punchInInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
+        <label>Out <input id="punchOutInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
+        <label>Pre-roll (s) <input id="prerollInput" type="number" step="0.1" min="0" value="2" style="width:55px" /></label>
+        <button id="btnClearPunch" title="Clear punch segment (record the whole pass, as before)">Clear punch</button>
+        <!-- Persistent, hard-to-miss punch-range status, placed right next
+             to the transport controls (not just the timeline-ruler overlay,
+             which can be scrolled out of view). Reflects Timeline's actual
+             internal punchIn/punchOut state at all times, via onPunchChange
+             — see app.js. A stale punch range left over from earlier
+             testing silently scopes recording capture to that tiny window;
+             this makes it impossible to miss that one is still active. -->
+        <span id="punchStatus" class="status-pill offline" title="Current punch-in/out recording window (off = full-pass record)">Punch: off</span>
+      </span>
+
+      <span class="spacer"></span>
+      <button id="btnShortcuts" title="Keyboard shortcuts reference">⌨ Shortcuts</button>
+      <label><input type="checkbox" id="mixerToggle" checked /> Mixer</label>
+    </div>
+    <template id="transportExtrasPlaceholder"></template>
   </div>
 
   <!-- Keyboard shortcuts reference popover, opened by the ⌨ Shortcuts
@@ -230,6 +281,15 @@
 
   <main id="mainArea">
     <section id="timelineSection">
+      <!-- "Everything other than the tracks and transport buttons should
+           be hidden in a hamburger menu" -- the whole timeline toolbar
+           (add track buttons, zoom/row-height sliders, fit/zoom-selected,
+           point-selection tools) moves into the hamburger menu body on
+           narrow viewports. #timelineToolbarPlaceholder marks where it
+           gets moved back to when the viewport widens again -- see the
+           #btnHamburgerMenu comment in the header for the full
+           move/restore mechanism. -->
+      <template id="timelineToolbarPlaceholder"></template>
       <div id="timelineToolbar">
         <button id="btnAddAudioTrack">+ Audio track</button>
         <button id="btnAddMotionTrack">+ Motion track</button>

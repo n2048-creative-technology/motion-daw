@@ -3462,3 +3462,57 @@ Required a production restart (new backend routes) — confirmed both
 HTTP/HTTPS back up, project data untouched, and the export route
 returning 200 live.
 
+## Mobile hamburger menu
+
+"On the mobile version of the gui, everything other than the tracks
+and transport buttons should be hidden in a hamburger menu."
+
+**Approach**: a real width-based breakpoint (`max-width: 720px` — NOT
+`pointer:coarse`, which also matches a touch-capable desktop display;
+this is specifically "narrow screen"), below which a ☰ button appears
+in the topbar and three control groups physically MOVE (not clone)
+into a hamburger-triggered modal: `#topbarTriggers` (Project/MIDI/
+Service buttons), `#timelineToolbar` (add-track buttons, zoom/row-
+height sliders, point-selection tools), and `#transportExtras`
+(mono-mix, punch in/out/pre-roll, Shortcuts, Mixer toggle). The 6
+transport buttons, time/state display, and the tracks themselves never
+move — exactly the "everything other than tracks and transport
+buttons" split requested.
+
+Moving the REAL DOM nodes (via `app.js`'s new `MobileMenu` module,
+driven by a `matchMedia` listener) rather than cloning/reimplementing
+them means every existing `el('...')`/event-listener wiring in both
+`app.js` and `timeline.js` keeps working completely unchanged — the
+controls are just relocated, not rebuilt. Each group leaves an empty
+`<template>` placeholder marking its original DOM position, so
+crossing back out of the mobile breakpoint (resizing a browser window,
+rotating a tablet past 720px) moves everything back to exactly where
+it started. The hamburger menu modal is folded into the existing
+floating-modal system (`MODAL_IDS`/`openModal`/`closeAllModals`) — a
+trigger clicked from WITHIN the hamburger menu (e.g. tapping "Project"
+inside it) correctly opens that modal and closes the hamburger menu,
+same one-modal-at-a-time behavior as every other modal trigger.
+
+**Verified** via real headless-browser testing at phone dimensions
+(390×844, `mobile: true` device emulation): confirmed the hamburger
+button is visible and all three groups are physically inside
+`#mobileMenuBody` while tracks/transport remain visible in place;
+opened the menu and confirmed its contents (Project/MIDI/Service,
+add-track buttons, zoom sliders, mono-mix, punch controls, Shortcuts,
+Mixer toggle) are all genuinely visible and clickable, including
+confirming a click on "Project" from inside the menu correctly opens
+the Project modal; resized back to a 1400px desktop viewport and
+confirmed the hamburger disappears and all three groups move back to
+their EXACT original parents (`#topbar`, `#timelineSection`,
+`#transportBar`). Also confirmed via screenshot: the mobile view shows
+only the hamburger icon, transport bar, and track list — no toolbar
+clutter — and the open hamburger menu renders as a clean, fully
+readable stacked list of every relocated control.
+
+Pure frontend change (HTML/CSS/JS only, no server routes touched) — no
+production restart needed, confirmed live via `curl` against the
+deployed files, project data unaffected. Also cleaned up a stray
+record-armed flag left on the Gate Steps motion track from earlier
+session testing, confirmed reset on both the test server and
+production.
+

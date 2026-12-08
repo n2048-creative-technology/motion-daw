@@ -1012,7 +1012,7 @@
   // existing handleKeydown Escape case below, alongside its existing
   // clear-selection/close-point-editor behavior — Escape now has ONE
   // consistent "back out of whatever's open" meaning across the app).
-  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal', 'clipInfoModal'];
+  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal', 'clipInfoModal', 'mobileMenuModal'];
   function openModal(id) {
     closeAllModals();
     el('modalBackdrop').style.display = 'block';
@@ -1025,6 +1025,83 @@
   function anyModalOpen() {
     return MODAL_IDS.some((id) => el(id).style.display !== 'none');
   }
+
+  // ---- Mobile hamburger menu ----
+  // "On the mobile version of the gui, everything other than the tracks
+  // and transport buttons should be hidden in a hamburger menu." Three
+  // groups physically move in/out of #mobileMenuBody as the viewport
+  // crosses the mobile breakpoint (see style.css's matching media query
+  // for the exact width and for #btnHamburgerMenu's own
+  // show/hide-by-breakpoint rule):
+  //   1. #topbarTriggers  (Project/MIDI/Service modal-trigger buttons)
+  //   2. #timelineToolbar (add-track buttons, zoom/row-height, point tools)
+  //   3. #transportExtras (mono-mix, punch controls, Shortcuts, Mixer toggle)
+  // Each has a <template> placeholder marking its ORIGINAL position in
+  // the document (templates render nothing and take no layout space,
+  // so they're a clean "remember where this goes" marker even while
+  // empty) — moving the group back out just re-inserts it right before
+  // its own placeholder. Moving the REAL DOM nodes (not cloning them)
+  // is deliberate: every existing id-based lookup and event listener
+  // in this file and timeline.js keeps working completely unchanged no
+  // matter which parent the element currently lives under — a clone
+  // would silently create a second, dead copy of every id, breaking
+  // every el('...') lookup that resolves to "whichever matching id
+  // document.getElementById finds first".
+  //
+  // Driven by a matchMedia listener (not a resize-dimension check on
+  // every single resize event) so this only actually runs on the two
+  // edges that matter — crossing INTO mobile, or crossing back OUT of
+  // it — never redundantly on every pixel of a drag-resize.
+  const MobileMenu = (() => {
+    const GROUPS = [
+      { group: 'topbarTriggers', placeholder: 'topbarTriggersPlaceholder' },
+      { group: 'timelineToolbar', placeholder: 'timelineToolbarPlaceholder' },
+      { group: 'transportExtras', placeholder: 'transportExtrasPlaceholder' },
+    ];
+    let mobile = false;
+
+    function enterMobile() {
+      const body = el('mobileMenuBody');
+      for (const { group } of GROUPS) {
+        const node = el(group);
+        if (node && node.parentElement !== body) body.appendChild(node);
+      }
+    }
+    function exitMobile() {
+      for (const { group, placeholder } of GROUPS) {
+        const node = el(group);
+        const marker = el(placeholder);
+        if (node && marker && node.parentElement !== marker.parentElement) {
+          marker.parentElement.insertBefore(node, marker);
+        }
+      }
+    }
+    function apply(isMobile) {
+      mobile = isMobile;
+      if (isMobile) enterMobile(); else exitMobile();
+      // The hamburger button itself is the only element whose
+      // visibility is driven from JS rather than purely the CSS media
+      // query — see style.css: #btnHamburgerMenu is display:none above
+      // the breakpoint unconditionally, so this is really just belt-
+      // and-suspenders for the (rare) case where matchMedia and the
+      // CSS breakpoint value ever drift apart; harmless either way.
+      el('btnHamburgerMenu').style.display = isMobile ? '' : 'none';
+      // Closing the menu modal when crossing BACK OUT of mobile matters:
+      // otherwise a user who opens the hamburger menu on a phone, then
+      // rotates/widens past the breakpoint, would be stuck looking at
+      // an now-empty modal body (everything just got moved back out of
+      // it) instead of the controls reappearing in their normal places.
+      if (!isMobile && el('mobileMenuModal').style.display !== 'none') closeAllModals();
+    }
+    function init() {
+      const mq = window.matchMedia('(max-width: 720px)');
+      apply(mq.matches);
+      mq.addEventListener('change', (e) => apply(e.matches));
+      el('btnHamburgerMenu').addEventListener('click', () => openModal('mobileMenuModal'));
+    }
+    return { init, isMobile: () => mobile };
+  })();
+
   // Exposed on window so timeline.js (a separate top-level <script>, not
   // an ES module — no shared scope with this IIFE) can reuse the exact
   // same open-one-at-a-time/backdrop/Escape-closes machinery for the
@@ -1617,6 +1694,7 @@
 
   async function init() {
     wireUi();
+    MobileMenu.init();
     Ws.connect();
     try {
       const limits = await Api.getLimits();
