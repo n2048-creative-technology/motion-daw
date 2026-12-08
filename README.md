@@ -21,8 +21,8 @@ positions driven out over a serial link to real ESP32 hardware. Not a
 general-purpose audio DAW: no mixing/EQ/effects chain, and audio tracks
 exist as a *timing reference* for the motion automation, not a mix to
 be produced. Runs **headless on a Raspberry Pi 5** at the installation
-site, reachable over Tailscale from any browser (laptop, iPad, phone)
-for remote editing/monitoring.
+site, reachable from any browser (laptop, iPad, phone) for remote
+editing/monitoring.
 
 ## Features
 
