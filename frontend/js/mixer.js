@@ -51,6 +51,34 @@ const Mixer = (() => {
   let hooks = { getProject: () => null, onChange: () => {}, sendMidiCc: () => {} };
   function init(h) { hooks = { ...hooks, ...h }; }
 
+  // ---- Actively-dragged track id, for app.js's raf loop ----
+  // Bug: "if I try to re-record an automation using the mouse on the
+  // on-screen faders, the previous automation takes over the control
+  // of the fader and doesn't let me use them." Root cause: app.js's
+  // startRaf() tick() calls Mixer.setValue() every animation frame for
+  // every track NOT in transportState.recordingTracks, evaluating that
+  // track's EXISTING curve at the current playhead — including a track
+  // whose fader the user is actively dragging but hasn't (yet, or at
+  // all — e.g. just scrubbing/previewing with Play running, not
+  // necessarily having armed+pressed Record) added to
+  // transportState.recordingTracks. The drag's own setValue() call
+  // (see attachFaderDrag's moveTo() below) was winning for one frame,
+  // then immediately getting stomped back to the curve-evaluated value
+  // on the very next raf tick — confirmed by direct measurement before
+  // this fix: dragging to a fader position near the top never moved
+  // the visual fader away from its curve-driven value at all, not even
+  // momentarily.
+  //
+  // Fix: track which track id (if any) is CURRENTLY being dragged, via
+  // isDragging(trackId), and have app.js's raf loop skip its own
+  // Mixer.setValue() call for that exact track while true — the SAME
+  // suppression transportState.recordingTracks already provides for an
+  // actually-armed recording track, just keyed off drag state instead
+  // so it also covers plain Play-time scrubbing/previewing, not only a
+  // formally armed+recording pass.
+  let draggingTrackId = null;
+  function isDragging(trackId) { return draggingTrackId === trackId; }
+
   function render(project) {
     const el = panel();
     el.innerHTML = '';
@@ -131,13 +159,17 @@ const Mixer = (() => {
 
     function onDown(clientY) {
       dragging = true;
+      draggingTrackId = track.id; // see its own header comment above
       moveTo(clientY);
     }
     function onMove(clientY) {
       if (!dragging) return;
       moveTo(clientY);
     }
-    function onUp() { dragging = false; }
+    function onUp() {
+      dragging = false;
+      if (draggingTrackId === track.id) draggingTrackId = null;
+    }
 
     // Mouse path
     trackEl.addEventListener('mousedown', (e) => {
@@ -211,5 +243,5 @@ const Mixer = (() => {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
   }
 
-  return { init, render, setValue, setVisible, updateLabel };
+  return { init, render, setValue, setVisible, updateLabel, isDragging };
 })();

@@ -2667,3 +2667,57 @@ it 8 times from the 8-track default correctly reached 16 tracks in the
 DOM, with the button correctly disabling and showing "Max 16 motion
 tracks reached" — using the dynamically fetched number, not a
 hardcoded string.
+
+## Zoom selected: horizontal-only; fader drag no longer fought by old automation
+
+Two follow-up corrections.
+
+**"Zoom selected should only zoom in the horizontal axis."** The
+original implementation also computed and applied a vertical zoom
+level (same binary-search approach as Fit All), scoped to just the
+tracks with a selected point. Removed that entirely — `zoomSelected()`
+now only ever changes horizontal zoom (`pxPerSec`) and scroll position
+(`scrollLeft`/`scrollTop` to bring the relevant tracks into view);
+`vZoomFactor` is never touched, so whatever vertical zoom was already
+set stays exactly as the user left it.
+
+**"If I try to re-record an automation using the mouse on the
+on-screen faders, the previous automation takes over the control of
+the fader and doesn't let me use them."** Reproduced and measured
+directly before fixing: with Play running (not necessarily a formally
+armed+started recording pass — just scrubbing/previewing) and a track
+that already had automation, dragging that track's on-screen fader to
+a target position NEVER visibly moved it there, not even momentarily —
+stuck at the curve-evaluated value for the entire drag.
+
+**Root cause**: `app.js`'s `startRaf()` tick() calls `Mixer.setValue()`
+every animation frame for every track NOT in
+`transportState.recordingTracks`, evaluating that track's EXISTING
+curve at the current playhead. `transportState.recordingTracks` is
+only populated once a recording pass is formally armed+started
+(server-confirmed via the `'armed'` WS message) — so a track whose
+fader is being dragged but which hasn't reached that state yet (e.g.
+just scrubbing with Play running, or the in-between moment right after
+clicking a fader but before Record was pressed) had NO protection
+against this per-frame curve overwrite. The drag's own `setValue()`
+call in `mixer.js`'s `moveTo()` would win for one frame, then get
+stomped back to the curve value on the very next raf tick, forever.
+
+**Fix**: `mixer.js` now tracks which track id (if any) is CURRENTLY
+being actively dragged (`draggingTrackId`, set in `onDown()`/cleared
+in `onUp()`, covering both the mouse and touch paths through the same
+choke points), exposed via `Mixer.isDragging(trackId)`. The raf loop's
+curve-playback write now skips any track currently being dragged, the
+same suppression `recordingTracks` already provided for an actually-
+armed track — just keyed off drag state too, so it also covers plain
+Play-time fader scrubbing/previewing, not only a formally armed pass.
+
+**Verified**: reproduced the exact bug first (dragging to a fader
+position near the top while Play ran, with a track that had existing
+automation — the fader stayed pinned at the curve's value, 58.3%,
+across 10 readings over 500ms, never once reflecting the drag).
+Applied the fix, re-ran the identical test — the fader now correctly
+holds at 89.8% (matching the ~90% drag target) stably across all 10
+readings, confirming the drag genuinely wins now instead of losing
+every frame.
+

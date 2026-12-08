@@ -832,6 +832,19 @@
         if (!track.showAsFader) continue;
         if (track.muted) continue; // muted motion tracks: inert, skip live mixer display too
         if (transportState.recordingTracks.includes(track.id)) continue; // live MIDI feed drives this one instead
+        // Also skip a track whose on-screen fader the user is CURRENTLY
+        // dragging with the mouse/touch, even if they haven't (yet, or
+        // at all) armed+started a formal recording pass — fixes "if I
+        // try to re-record an automation using the mouse on the on-
+        // screen faders, the previous automation takes over the
+        // control of the fader". Without this, this exact curve-
+        // playback write wins every single animation frame over the
+        // drag's own Mixer.setValue() call in mixer.js's moveTo(),
+        // which (confirmed by direct measurement before this fix) meant
+        // the fader never visually moved away from its pre-existing
+        // curve value at all, not even momentarily, while Play was
+        // running and the track wasn't in transportState.recordingTracks.
+        if (Mixer.isDragging(track.id)) continue;
         const v = evaluateCurve(track.curve, pos);
         if (v !== null) Mixer.setValue(track.id, v, track.min, track.max);
       }

@@ -669,8 +669,6 @@ const Timeline = (() => {
     if (!isFinite(minT)) return; // selection existed but none of its points could be resolved (stale ids) — nothing sane to zoom to
 
     const viewportW = scrollEl.clientWidth;
-    const viewportH = scrollEl.clientHeight;
-    const rulerH = rulerCanvas() ? (rulerCanvas().height || 28) : 28;
     const laneViewportW = Math.max(50, viewportW - TRACK_HEAD_WIDTH);
 
     // ---- horizontal: fit the selection's time span, with padding ----
@@ -688,32 +686,14 @@ const Timeline = (() => {
     const zoomRangeEl = document.getElementById('zoomRange');
     if (zoomRangeEl) zoomRangeEl.value = pxPerSec;
 
-    // ---- vertical: fit just the tracks that actually have a selected point ----
-    // (not every track in the project — that's what fitAll() is for).
-    // Same binary-search approach as fitAll(), scoped to selectedTrackIds.
-    const laneViewportH = Math.max(10, viewportH - rulerH);
+    // ---- vertical: scroll to bring the relevant tracks into view, but
+    // do NOT change vertical zoom — "zoom selected should only zoom in
+    // the horizontal axis" (direct correction; the original version also
+    // computed/applied a vertical zoom level here, same as fitAll()).
+    // vZoomFactor is left completely untouched; only scrollTop below
+    // moves, so whatever vertical zoom the user already had stays
+    // exactly as it was.
     const relevantMotionTracks = (project.motionTracks || []).filter((t) => selectedTrackIds.has(t.id));
-    if (relevantMotionTracks.length > 0) {
-      function totalHeightAtZoom(z) {
-        let sum = 0;
-        for (const t of relevantMotionTracks) sum += motionLaneHeight(isCollapsed(t.id), z);
-        return sum;
-      }
-      let lo = VZOOM_MIN, hi = VZOOM_MAX;
-      if (totalHeightAtZoom(hi) <= laneViewportH) {
-        vZoomFactor = hi;
-      } else if (totalHeightAtZoom(lo) > laneViewportH) {
-        vZoomFactor = lo;
-      } else {
-        for (let i = 0; i < 24; i++) {
-          const mid = (lo + hi) / 2;
-          if (totalHeightAtZoom(mid) <= laneViewportH) lo = mid; else hi = mid;
-        }
-        vZoomFactor = lo;
-      }
-      const vZoomRangeEl = document.getElementById('vZoomRange');
-      if (vZoomRangeEl) vZoomRangeEl.value = vZoomFactor;
-    }
 
     render();
 
