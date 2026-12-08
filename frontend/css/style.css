@@ -250,13 +250,24 @@ select, input {
    track above disables them) — sized/positioned entirely from JS (see
    timeline.js's syncRulerScrollThumb(), called on every render() and on
    every #timelineScroll 'scroll' event) to represent the current
-   viewport's width/position relative to the full scrollable content. */
+   viewport's width/position relative to the full scrollable content.
+   BUG FIX: originally spanned the ruler's FULL height (28px), which
+   meant the thumb sat on top of and completely blocked click-to-seek,
+   drag-to-punch-select, and Alt+drag-to-zoom everywhere its own width
+   covered — a real reported bug ("the scrollbar and timeline
+   combination makes it impossible to select times for punch or set
+   the playhead over the grabbable scrollbar"), not hypothetical.
+   Shrunk to a thin 6px strip pinned to the BOTTOM of the ruler (like a
+   real OS scrollbar sitting at the edge of its track, not covering the
+   whole thing) so the rest of the ruler's height stays fully free for
+   every existing gesture; only deliberately grabbing that thin bottom
+   strip scrolls. */
 #rulerScrollThumb {
   position: absolute;
-  top: 2px;
-  height: 24px;
-  background: rgba(255,255,255,0.18);
-  border: 1px solid rgba(255,255,255,0.35);
+  bottom: 1px;
+  height: 6px;
+  background: rgba(255,255,255,0.3);
+  border: 1px solid rgba(255,255,255,0.45);
   border-radius: 3px;
   cursor: grab;
   pointer-events: auto;

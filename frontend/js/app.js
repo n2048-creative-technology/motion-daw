@@ -860,11 +860,37 @@
     updateSelectionButtons();
   }
 
+  // "The timescale and time alignment between audio clips and motor
+  // automation tracks must be perfect, and it isn't." — root cause: the
+  // server extrapolates transport.position from a single Date.now()
+  // snapshot taken at Play (see server/index.js's startSerialTicker()
+  // and handleIncomingMidiCc(), both of which compute
+  // `transport.position + (Date.now() - transport.playStartedAtMs) /
+  // 1000`), and was previously ONLY re-synced from the browser's own
+  // precise Web Audio clock at play-start/seek/jog/stop — never again
+  // during a long continuous pass. setInterval/Date.now() on the server
+  // and the browser's Web Audio clock are two independently-ticking
+  // clocks with different drift characteristics (GC pauses, event-loop
+  // backpressure, OS scheduler jitter) — over a long enough playback
+  // pass they WILL diverge, which is exactly what showed up as
+  // misaligned audio vs. recorded motion data. Fix: periodically
+  // resync the server's position from the browser's authoritative
+  // Web Audio clock DURING playback too (every ~500ms, not every
+  // animation frame — that would spam the WS connection at ~60/sec for
+  // no benefit), not just at transport-state-change boundaries.
+  let lastPositionSyncMs = 0;
+  const POSITION_SYNC_INTERVAL_MS = 500;
+
   function startRaf() {
     function tick() {
       if (transportState.state !== 'playing' && transportState.state !== 'recording') return;
       const pos = AudioEngine.currentPosition();
       setPosition(pos);
+      const nowMs = performance.now();
+      if (nowMs - lastPositionSyncMs >= POSITION_SYNC_INTERVAL_MS) {
+        lastPositionSyncMs = nowMs;
+        Ws.send({ type: 'transport_position', position: pos });
+      }
       // Tape-style progressive erasure: advance the erase boundary for
       // every track currently mid-pass to match the CURRENT playhead
       // position on every single animation frame — this is what makes
@@ -897,6 +923,7 @@
       }
       rafId = requestAnimationFrame(tick);
     }
+    lastPositionSyncMs = performance.now();
     rafId = requestAnimationFrame(tick);
   }
   function stopRaf() {

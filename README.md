@@ -3038,3 +3038,69 @@ No production restart required (pure frontend changes) — confirmed
 live via direct `curl` checks against the deployed JS/HTML, and
 confirmed both live projects' data untouched throughout.
 
+## Bug fixes: scrollbar blocking ruler interaction; audio/motion timing drift
+
+Two real bugs reported after the previous pass's features shipped.
+
+**Bug 1 — "the scrollbar and timeline combination makes it impossible
+to select times for punch or set the playhead over the grabbable
+scrollbar."** Root cause: `#rulerScrollThumb` spanned the ruler's FULL
+height (28px, same as the ruler itself) — wherever it sat, it covered
+the entire ruler there, silently swallowing click-to-seek,
+drag-to-punch-select, and the Alt+drag-to-zoom gesture from the
+previous pass underneath it. Confirmed via a real `elementFromPoint()`
+scan across the ruler's width: everywhere the thumb's own width
+covered, `elementFromPoint` returned the thumb, not the ruler canvas.
+Fixed by shrinking the thumb to a thin 6px strip pinned to the BOTTOM
+of the ruler — like a real OS scrollbar sitting at the edge of its
+track rather than covering the whole thing — freeing the rest of the
+ruler's height for every pre-existing gesture.
+
+**Bug 2 — "the timescale and time alignment between audio clips and
+motor automation tracks must be perfect, and it isn't."** Real root
+cause, traced through the actual playback architecture (not guessed):
+the SERVER extrapolates its own `transport.position` from a single
+`Date.now()` snapshot taken once at Play (`transport.playStartedAtMs`,
+read by both `startSerialTicker()`'s `setInterval` loop and
+`handleIncomingMidiCc()`'s live-recording capture) — and was previously
+ONLY resynced from the browser's precise Web Audio clock at
+play-start/seek/jog/stop, never again during a long continuous pass.
+`setInterval`/`Date.now()` on the server and the browser's Web Audio
+clock are two independently-ticking clocks with different drift
+sources (GC pauses, event-loop backpressure, OS scheduler jitter) — a
+long enough pass WILL see them diverge, which is exactly what showed
+up as audio/motion misalignment: audio plays from the browser's
+sample-accurate clock, but recorded motion timestamps and hardware
+serial-move timing both come from the server's independently-drifting
+extrapolation.
+
+Fixed by periodically resyncing the server's `transport.position` from
+the browser's authoritative clock DURING playback too, not just at
+state-change boundaries — every 500ms (not every animation frame, which
+would spam the WS connection at ~60/sec for no real benefit) via the
+SAME `transport_position` message type the existing play/seek/jog
+handlers already use, so no new server-side code was needed — the
+handler was already a correct, side-effect-free resync
+(`transport.position = msg.position; transport.playStartedAtMs =
+Date.now();`), it just wasn't being called often enough.
+
+**Verified**:
+- Bug 1: `elementFromPoint()` scan across the full ruler width now
+  returns `rulerCanvas` everywhere except the thin bottom strip;
+  real click-to-seek dispatched at a position the old full-height thumb
+  used to cover now correctly moved the playhead; the thumb (now at the
+  bottom) is still fully draggable via real mouse events; confirmed
+  visually via screenshot — thin strip at the bottom, full ruler with
+  all its time ticks clearly visible and clickable above it.
+- Bug 2: intercepted `Ws.send` and confirmed real periodic
+  `transport_position` messages fire roughly every 500ms during a live
+  ~2.2s playback pass (not just the one at play-start); confirmed the
+  displayed playhead position stays smooth and monotonically
+  increasing across that same pass (no visible jump/stutter introduced
+  by the resync); confirmed playback/transport state still reports
+  correctly (`'playing'`) throughout.
+
+No production restart required (pure frontend changes — the server's
+`transport_position` handler was already correct) — confirmed live via
+direct `curl` checks, both live projects' data untouched.
+
