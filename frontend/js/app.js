@@ -1415,7 +1415,11 @@
       const devices = await Api.listAudioOutputDevices();
       const current = project ? (project.audioOutput && project.audioOutput.deviceId) : sel.value;
       sel.innerHTML = '<option value="">— none selected —</option>' +
-        devices.map((d) => `<option value="${d.id}">${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, ${d.channels === null ? '? ch' : d.channels + 'ch'})</option>`).join('');
+        devices.map((d) => d.managedBy
+          // Owned by the desktop sound server: listed so it's not a mystery
+          // where the card went, but not selectable (server refuses it too).
+          ? `<option value="${d.id}" disabled>${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, in use by ${escapeHtml(d.managedBy)})</option>`
+          : `<option value="${d.id}">${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, ${d.channels === null ? '? ch' : d.channels + 'ch'})</option>`).join('');
       sel.value = current || '';
       // A device that disappeared since the project was last saved
       // (unplugged) won't match any <option> — value silently resets

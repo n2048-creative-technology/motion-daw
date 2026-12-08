@@ -191,6 +191,19 @@ other projects, pick a different one to loop live (Service modal →
 Stop, pick another project, Start), or just watch the installation's
 live transport position, same as always.
 
+**Audio output and desktop sound servers:** the service plays audio
+by opening an ALSA `hw:C,D` device exclusively. On a machine that also
+runs PipeWire/PulseAudio (any desktop session), that would make the
+sound server lose its output for every other app, including the
+browser tab, which then plays silently. So any `hw:` device on a card
+a sound server owns is shown as "in use by pipewire" and can't be
+selected; pick **System sound server — PipeWire default output
+(shared)** instead (channels = the default sink's, usually 2). A
+headless Pi with no sound server lists and uses `hw:` devices directly,
+as before. If desktop audio has already vanished (only a virtual sink
+like "GNOME Network Displays" left), `systemctl --user restart
+wireplumber` brings the real output back.
+
 ## Directory layout
 
 ```

@@ -24,6 +24,80 @@
  */
 
 const { execFile } = require('child_process');
+const fs = require('fs');
+
+// ---------------------------------------------------------------------------
+// SOUND-SERVER COEXISTENCE
+// ---------------------------------------------------------------------------
+// Opening `hw:C,D` takes the device EXCLUSIVELY. On a machine that also runs
+// a desktop sound server (PipeWire/WirePlumber, PulseAudio, JACK) that card
+// belongs to the sound server: if it tries to (re)open its sink while we hold
+// the device it gets "Device or resource busy", and WirePlumber then DESTROYS
+// that sink node and never recreates it (until WirePlumber restarts). Every
+// desktop app, including this DAW's own browser tab, then plays into whatever
+// sink is left (e.g. a virtual "Network Displays" sink) and is silent.
+// Reproduced directly: ffmpeg -f alsa hw:0,0 held for a few seconds while
+// pw-play started => "Built-in Audio Analog Stereo" sink permanently gone.
+//
+// So: hw devices on a card a sound server manages are listed but marked
+// `managedBy` and never opened (not even by the channel probe below, which
+// is itself an exclusive open), and a shared "via sound server" device
+// (ALSA's `pipewire`/`pulse` plugin) is offered instead. A headless Pi with
+// no sound server sees exactly the old behavior.
+const SOUND_SERVER_COMMS = new Set(['pipewire', 'wireplumber', 'pulseaudio', 'jackd', 'jackdbus']);
+
+/** Returns Map<cardNumber, serverName> of ALSA cards a sound server holds
+ * open (detected via its /dev/snd/controlC<N> or pcmC<N>* fds). Only
+ * processes of our own user are readable, which is the normal setup (the
+ * sound server runs in the same user session as this server). */
+function soundServerCards() {
+  const cards = new Map();
+  let pids;
+  try { pids = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)); } catch (e) { return cards; }
+  for (const pid of pids) {
+    let comm;
+    try { comm = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim(); } catch (e) { continue; }
+    if (!SOUND_SERVER_COMMS.has(comm)) continue;
+    let fds;
+    try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch (e) { continue; }
+    for (const fd of fds) {
+      let target;
+      try { target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch (e) { continue; }
+      const m = target.match(/^\/dev\/snd\/(?:controlC|pcmC)(\d+)/);
+      if (m && !cards.has(Number(m[1]))) cards.set(Number(m[1]), comm === 'wireplumber' ? 'pipewire' : comm);
+    }
+  }
+  return cards;
+}
+
+/** If `deviceId` is an `hw:C,D` / `plughw:C,D` device on a card a sound
+ * server manages, returns that server's name, else null. Checked again
+ * right before playback starts, since a sound server may have started
+ * (e.g. a desktop login after boot) since the device was selected. */
+function managedBySoundServer(deviceId) {
+  const m = /^(?:plug)?hw:(\d+)/.exec(String(deviceId));
+  if (!m) return null;
+  return soundServerCards().get(Number(m[1])) || null;
+}
+
+/** Channel count of the sound server's default sink (`pactl list sinks
+ * short` reports e.g. "s32le 2ch 48000Hz"). Works for PipeWire (via
+ * pipewire-pulse) and PulseAudio. null if pactl is unavailable. */
+async function defaultSinkChannels() {
+  const def = await execFileP('pactl', ['get-default-sink']);
+  if (def.err) return null;
+  const name = def.stdout.trim();
+  const list = await execFileP('pactl', ['list', 'sinks', 'short']);
+  if (list.err) return null;
+  for (const line of list.stdout.split('\n')) {
+    const cols = line.split('\t');
+    if (cols[1] === name) {
+      const m = line.match(/\s(\d+)ch\s/);
+      return m ? Number(m[1]) : null;
+    }
+  }
+  return null;
+}
 
 function execFileP(cmd, args, opts) {
   return new Promise((resolve) => {
@@ -77,16 +151,37 @@ async function listOutputDevices() {
   const { err, stdout } = await execFileP('aplay', ['-l']);
   if (err) return []; // alsa-utils not installed, or no playback hardware at all
   const parsed = parseAplayList(stdout);
+  const managed = soundServerCards();
   const devices = await Promise.all(parsed.map(async (d) => {
-    const channels = await probeMaxChannels(d.card, d.device);
+    const managedBy = managed.get(d.card) || null;
+    // Never probe a sound-server-owned device: the probe is an exclusive
+    // open and can knock out the server's sink (see SOUND-SERVER COEXISTENCE).
+    const channels = managedBy ? null : await probeMaxChannels(d.card, d.device);
     return {
       id: `hw:${d.card},${d.device}`,
       cardName: d.cardName,
       deviceName: d.deviceName,
       channels, // max channel count this device accepts, or null if unknown
+      managedBy, // e.g. 'pipewire' when a sound server owns this card: not selectable
     };
   }));
+  // Shared route through the running sound server, if any. Its channel
+  // count is the default sink's (a stereo desktop sink means channels 1-2).
+  if (managed.size > 0) {
+    const plugins = await execFileP('aplay', ['-L']);
+    const names = plugins.stdout.split('\n').filter((l) => /^\S/.test(l));
+    const pcm = names.includes('pipewire') ? 'pipewire' : names.includes('pulse') ? 'pulse' : null;
+    if (pcm) {
+      devices.unshift({
+        id: pcm,
+        cardName: 'System sound server',
+        deviceName: `${pcm === 'pipewire' ? 'PipeWire' : 'PulseAudio'} default output (shared)`,
+        channels: await defaultSinkChannels(),
+        managedBy: null,
+      });
+    }
+  }
   return devices;
 }
 
-module.exports = { listOutputDevices, parseAplayList };
+module.exports = { listOutputDevices, parseAplayList, managedBySoundServer, soundServerCards };

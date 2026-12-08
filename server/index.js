@@ -575,6 +575,7 @@ app.put('/api/projects/:id/audio-output', async (req, res) => {
       const devices = await audioDevices.listOutputDevices();
       const device = devices.find((d) => d.id === deviceId);
       if (!device) return res.status(400).json({ error: `device "${deviceId}" not found — it may have been unplugged; refresh the device list` });
+      if (device.managedBy) return res.status(400).json({ error: `${deviceId} is managed by ${device.managedBy}; opening it directly would cut off desktop audio. Choose the shared "System sound server" output instead.` });
       if (device.channels === null) return res.status(400).json({ error: `could not determine ${deviceId}'s channel count — it may be busy or unsupported` });
       store.setAudioOutput(doc, { deviceId, channelCount: device.channels });
     }

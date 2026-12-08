@@ -39,6 +39,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
+const { managedBySoundServer } = require('./audio-devices');
+
 const RENDER_SAMPLE_RATE = 48000;
 
 function execFileP(cmd, args, opts) {
@@ -218,6 +220,15 @@ class AudioPlayer {
    * hardware device yet when the NEW one tried to claim it). */
   async start(deviceId, fromSec) {
     if (!this.renderPath) throw new Error('nothing rendered yet — call render() first');
+    // Refuse to grab a card a desktop sound server owns: the exclusive open
+    // would make PipeWire/WirePlumber drop its sink for every other app
+    // (see audio-devices.js "SOUND-SERVER COEXISTENCE"). Checked here, not
+    // only at selection time, because the sound server may have started
+    // since (e.g. desktop login after an autostart boot).
+    const owner = managedBySoundServer(deviceId);
+    if (owner) {
+      throw new Error(`${deviceId} is in use by ${owner}; opening it directly would cut off desktop audio. Select the shared "System sound server" output instead, or stop ${owner}.`);
+    }
     await this.stop(); // idempotent; also handles "already playing, restart at a new position" (e.g. seek)
     this.deviceId = deviceId;
     const startAt = typeof fromSec === 'number' ? fromSec : this.pausedAtSec;
