@@ -695,7 +695,7 @@ app.post('/api/midi/learn/cancel', (req, res) => {
 // pass actually receives from that control — see handleIncomingMidiCc
 // below and README "Recording gap-fill" section.
 const lastKnownMidiValue = new Map(); // "device||channel||controller" -> raw 0-127 value
-function bindingKey(b) { return `${b.device}||${b.channel}||${b.controller}`; }
+function bindingKey(b) { return b ? `${b.device}||${b.channel}||${b.controller}` : null; }
 
 function handleIncomingMidiCc(msg) {
   // msg: { device, channel, controller, value, t } — already decoded by the
