@@ -3743,3 +3743,34 @@ Pure frontend change (CSS only) — no production restart needed,
 confirmed live via `curl` against the deployed stylesheet. Cleaned up
 test-induced clip-position drift on Speaker B/C from this round's
 drag-handle interaction testing, restored to the known baseline.
+
+## Removed the Mono mix checkbox — browser audio is always mono now
+
+"On the browser audio will always be mixed to mono, so the checkbox is
+unnecessary."
+
+The `#monoMixToggle` checkbox (a per-browser, localStorage-persisted
+preference) is gone, along with `AudioEngine.setMonoMix()` and the
+`monoMix` flag it toggled. Every audio clip now unconditionally routes
+through the same mono-sum `GainNode` (`ensureMonoMixGraph()`) that the
+toggle used to gate — mono playback is simply how the app plays audio
+in the browser now, not an option.
+
+This doesn't change anything about WHY mono-mix exists or is safe: Web
+Audio in this browser tab is still the only place audio actually
+plays (no separate hardware audio pipeline), so it remains a purely
+local playback detail with zero effect on the project file, the Pi
+host, or any other viewer — it just no longer needs a decision
+attached to it.
+
+**Verified** via real browser automation: confirmed `#monoMixToggle`
+is completely absent from the DOM and the "Mono mix" label text is
+gone from the transport toolbar; confirmed `AudioEngine.setMonoMix`
+no longer exists on the public API at all; confirmed `AudioEngine.play()`
+still works correctly (clips load and play) with zero console errors
+after the change; and visually confirmed via screenshot that the
+transport toolbar flows directly from punch controls to Shortcuts/
+Mixer with no gap where the checkbox used to sit.
+
+Pure frontend change — no production restart needed, confirmed live.
+No project data was touched this round.

@@ -266,17 +266,16 @@
          itself never affects the existing flex layout of #transportBar
          while it's sitting back in its normal desktop position. -->
     <div id="transportExtras" style="display:contents">
-      <!-- "Is it possible for the web UI to actually play the audio tracks
-           as a mono mix without affecting how the files are played on the
-           [Pi] host?" — confirmed safe: there is no separate hardware-side
-           audio pipeline today, Web Audio in THIS browser tab is the only
-           place audio actually plays, so this is purely an additional
-           local playback mode with zero effect on anything else. Persists
-           per-browser via localStorage (see app.js), not per-project —
-           it's a personal listening preference, not project data, so it
-           deliberately does NOT get saved into the project JSON or synced
-           to any other viewer. -->
-      <label title="Sum all audio tracks to mono for playback in THIS browser only — a local listening preference, has no effect on the project file or any other viewer/output"><input type="checkbox" id="monoMixToggle" /> Mono mix</label>
+      <!-- "On the browser audio will always be mixed to mono, so the
+           checkbox is unnecessary" -- the #monoMixToggle checkbox that
+           used to live here is gone; mono-mix is now unconditional
+           (see audio-engine.js's ensureMonoMixGraph(), which every
+           clip routes through on every play() call, no flag to check).
+           Still true that this is a purely local browser-playback
+           detail (no separate hardware audio pipeline exists today, so
+           this has zero effect on the project file, the Pi host, or
+           any other viewer) -- it just no longer needs a user decision
+           attached to it. -->
 
       <span class="punch-controls" title="Punch-in/out recording segment: drag on the ruler, or set exact times here">
         <label>In <input id="punchInInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
