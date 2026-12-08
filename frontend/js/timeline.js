@@ -1627,13 +1627,31 @@ const Timeline = (() => {
       }
     });
 
-    canvas.addEventListener('dblclick', (e) => {
-      const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-      const hit = findPointNear(track, x, y, canvas.height);
-      if (hit) openPointEditor(track, hit, canvas);
-    });
+    // "On the laptop, clicking on the automation sample point does not
+    // open the modal" -- there used to be a canvas.addEventListener
+    // ('dblclick', ...) here, relying on the BROWSER's own native
+    // double-click detection. That requires both clicks to land on the
+    // SAME DOM element within the browser's own time/distance
+    // threshold -- but a plain click's mouseup handler below calls
+    // selectOnly()/toggleSelect(), which calls render(), which tears
+    // down and rebuilds EVERY track's canvas from scratch. By the time
+    // the second click of a double-click arrives, it lands on a
+    // brand-new <canvas> element with zero click history -- the
+    // browser has no way to know it's a "second click on the same
+    // thing", so native dblclick silently never fires. Confirmed via a
+    // real two-separate-click CDP repro (not a synthetic dblclick
+    // event, which doesn't exercise this path) showing the canvas
+    // element itself differs between the two clicks.
+    //
+    // Fixed exactly like the existing touch double-TAP detection just
+    // above this function (lastTapTrackId/lastTapPointId/lastTapTimeMs)
+    // -- manual double-click detection keyed by track+point id, kept at
+    // MODULE level (not in this closure) so it survives the render()
+    // rebuild between the two clicks. Reusing the SAME state variables
+    // the touch path already uses is deliberate and safe: mouse and
+    // touch are mutually exclusive on any one device in practice, and
+    // the semantics (same point, within DOUBLE_TAP_MS) are identical
+    // either way.
 
     canvas.addEventListener('mousemove', (e) => {
       if (!dragState) return;
@@ -1652,15 +1670,30 @@ const Timeline = (() => {
         if (dragState.moved && !dragState.isNew) {
           onChange('motion-point-update', track.id, dragState.point);
           selectOnly(track.id, dragState.point.id); // see interaction-model comment: a drag also selects what you moved
+          lastTapTrackId = null; lastTapPointId = null; // a drag never counts as part of a double-click sequence
         } else if (dragState.moved && dragState.isNew) {
           onChange('motion-point-update', track.id, dragState.point);
           selectOnly(track.id, dragState.point.id);
+          lastTapTrackId = null; lastTapPointId = null;
         } else if (!dragState.moved) {
-          // Plain click on an existing point: SELECT (toggle-add with
-          // Shift/Ctrl/Cmd, replace otherwise) — see interaction-model
-          // comment above. No longer opens the editor directly.
-          if (e.shiftKey || e.ctrlKey || e.metaKey) toggleSelect(track.id, dragState.point.id);
-          else selectOnly(track.id, dragState.point.id);
+          // Plain click on an existing point: check for a double-click
+          // FIRST (see this function's own header comment for why
+          // native dblclick can't be relied on here) -- if it is one,
+          // open the point editor instead of (re-)selecting. Otherwise,
+          // SELECT as before (toggle-add with Shift/Ctrl/Cmd, replace
+          // otherwise).
+          const now = Date.now();
+          const isDoubleClick = lastTapTrackId === track.id && lastTapPointId === dragState.point.id && (now - lastTapTimeMs) < DOUBLE_TAP_MS;
+          if (isDoubleClick) {
+            lastTapTrackId = null; lastTapPointId = null; lastTapTimeMs = 0;
+            openPointEditor(track, dragState.point, canvas);
+          } else {
+            if (e.shiftKey || e.ctrlKey || e.metaKey) toggleSelect(track.id, dragState.point.id);
+            else selectOnly(track.id, dragState.point.id);
+            lastTapTrackId = track.id;
+            lastTapPointId = dragState.point.id;
+            lastTapTimeMs = now;
+          }
         }
         dragState = null;
       }

@@ -3902,3 +3902,48 @@ renders at its default collapsed height with no UI regression.
 Pure frontend change — no production restart needed, confirmed live.
 No project data was touched this round (toggled Enabled twice during
 verification, restored to the known baseline both times).
+
+## Fixed: double-clicking an automation point didn't open its modal
+
+"On the laptop, clicking on the automation sample point does not open
+the modal."
+
+Root cause: the point editor opened via a plain
+`canvas.addEventListener('dblclick', ...)`, relying entirely on the
+browser's OWN native double-click detection. Native dblclick requires
+both clicks to land on the SAME DOM element within the browser's own
+time/distance threshold — but a plain click's `mouseup` handler calls
+`selectOnly()`/`toggleSelect()`, which calls `render()`, which tears
+down and rebuilds every track's `<canvas>` from scratch. By the time
+the second click of a double-click sequence arrived, it landed on a
+brand-new canvas element with zero click history, so the browser had
+no way to recognize it as "a second click on the same thing" — native
+`dblclick` silently never fired. Confirmed directly via a real two-
+separate-click CDP repro (a synthetic `dblclick` DOM event dispatch
+does NOT exercise this path, which is why earlier manual smoke-testing
+this session didn't catch it).
+
+Fixed using the exact same pattern already used for touch
+(`lastTapTrackId`/`lastTapPointId`/`lastTapTimeMs`, used for double-
+*tap* detection since touch has no native dblclick either): manual
+double-click detection keyed by track+point id, kept at MODULE level
+(not inside the per-canvas closure) so the state survives the
+`render()` rebuild that happens between the two clicks. Mouse and
+touch share the same state variables safely since they're mutually
+exclusive on any one device in practice.
+
+**Verified** via real genuine two-separate-click CDP sequences
+(`mousePressed`/`mouseReleased` pairs with incrementing `clickCount`,
+not a synthetic `dblclick` event): confirmed the point editor now
+opens with the correct point's time/value pre-filled; confirmed a
+single click (waiting past the double-click window) still only
+selects the point and does NOT open the modal; confirmed dragging a
+point still repositions it correctly and does not accidentally open
+the modal mid-drag.
+
+Pure frontend change — no production restart needed, confirmed live.
+Cleaned up stray test-induced curve points on Pan Sweep and Pulse FX
+accumulated across this session's repro/verification work (both now
+contain zero non-recorded points, matching their expected clean
+state); audio clip positions and motion-track muted/armed flags were
+already at the known baseline and untouched.
