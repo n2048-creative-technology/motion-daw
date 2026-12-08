@@ -15,6 +15,57 @@
   // TrackButton() always reads this variable, never a separate hardcoded
   // number, so there is exactly one source of truth once init() resolves.
   let motionTrackLimit = 16;
+
+  // ---------------------------------------------------------------------
+  // "If I reload the page while working on a project, the project is
+  // gone and I need to open it and do it all again if I moved the zoom
+  // and positions. Find a way to maintain a consistent experience on
+  // page reload." — two independent localStorage-backed mechanisms:
+  //
+  // 1. LAST_OPEN_PROJECT_KEY: just the project id, written every time a
+  //    project is successfully loaded. init() reads it back and
+  //    auto-loads that same project on a fresh page load, instead of
+  //    requiring the user to re-pick it from the dropdown every time.
+  //
+  // 2. VIEW_STATE_KEY_PREFIX + projectId: the view-only state a reload
+  //    would otherwise silently discard — horizontal zoom, vertical
+  //    zoom, and scroll position (both axes) — keyed PER PROJECT (not
+  //    global) so switching between several projects in one session
+  //    doesn't have them fight over a single shared zoom/scroll slot.
+  //    Written via Timeline's viewStateChangeCb hook, debounced (zoom
+  //    sliders fire on every 'input' tick, scroll fires continuously)
+  //    so a drag doesn't spam localStorage dozens of times a second.
+  //    Deliberately NOT sent to the server / saved into the project
+  //    JSON — this is purely local UI convenience state, exactly like
+  //    the mono-mix toggle's own localStorage precedent elsewhere in
+  //    this file, and has no business being something a second viewer
+  //    (or this same viewer on a different device) inherits.
+  const LAST_OPEN_PROJECT_KEY = 'webdaw.lastOpenProjectId';
+  const VIEW_STATE_KEY_PREFIX = 'webdaw.viewState.';
+  let viewStatePersistTimer = null;
+  function persistViewStateDebounced(state) {
+    clearTimeout(viewStatePersistTimer);
+    viewStatePersistTimer = setTimeout(() => {
+      if (!project) return;
+      try {
+        localStorage.setItem(VIEW_STATE_KEY_PREFIX + project.id, JSON.stringify(state));
+      } catch (e) {
+        // localStorage can throw (quota, private-browsing lockdown, etc.)
+        // — this is pure UI convenience, never worth surfacing an error
+        // to the user over.
+        console.error('failed to persist view state', e);
+      }
+    }, 400);
+  }
+  function loadSavedViewState(projectId) {
+    try {
+      const raw = localStorage.getItem(VIEW_STATE_KEY_PREFIX + projectId);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
   // ---------------------------------------------------------------------
   // TAPE-STYLE PROGRESSIVE ERASURE (live preview) — supersedes the
   // previous pass's "clear the whole relevant window instantly at the
@@ -164,13 +215,21 @@
     await loadAudioBuffers();
     Timeline.setProject(project);
     Timeline.setDuration(Math.max(AudioEngine.longestDuration(), maxCurveTime() + 5, 60));
-    // Reset zoom to an optimum fit on load, rather than leaving whatever
-    // horizontal/vertical zoom was left over from a previous
-    // project/session (or the hardcoded default). Same computation the
-    // "⛶ Fit all" button already runs — just triggered automatically
-    // here so every project opens at a sensible, full-overview zoom
-    // without the user needing to click it manually first.
-    Timeline.fitAll();
+    // "Maintain a consistent experience on page reload" — if this
+    // project has a previously-saved view state (zoom + scroll
+    // position), restore it instead of always resetting to fitAll().
+    // This covers BOTH the literal page-reload case AND simply
+    // re-opening a project you'd zoomed into earlier in the same
+    // session — both are "I don't want to redo my zoom/scroll work"
+    // from the user's point of view, so one mechanism serves both.
+    // First time ever opening a project (no saved state yet) still
+    // falls back to the pre-existing fitAll() behavior.
+    const savedView = loadSavedViewState(id);
+    if (savedView) {
+      Timeline.setViewState(savedView);
+    } else {
+      Timeline.fitAll();
+    }
     Timeline.render();
     Mixer.render(project);
     Mixer.setVisible(el('mixerToggle').checked);
@@ -181,6 +240,11 @@
     capturedSamples = {};
     el('btnDeleteProject').disabled = false;
     await refreshSnapshotStatus();
+    try {
+      localStorage.setItem(LAST_OPEN_PROJECT_KEY, id);
+    } catch (e) {
+      console.error('failed to persist last-open project id', e);
+    }
   }
 
   function maxCurveTime() {
@@ -248,11 +312,26 @@
   async function deleteCurrentProject() {
     if (!project) return;
     if (!confirm(`Permanently delete project "${project.name}"? This cannot be undone.`)) return;
+    const deletedId = project.id;
     try {
       await Api.deleteProject(project.id);
     } catch (e) {
       alert('Failed to delete project: ' + e.message);
       return;
+    }
+    // Clean up this project's saved view state + the "last open project"
+    // pointer if it pointed at the thing we just deleted — otherwise a
+    // future page reload would try to auto-reopen a project that no
+    // longer exists (init()'s own stillExists guard would catch that
+    // gracefully, but there's no reason to leave the stale entries
+    // sitting in localStorage once we know for certain they're dead).
+    try {
+      localStorage.removeItem(VIEW_STATE_KEY_PREFIX + deletedId);
+      if (localStorage.getItem(LAST_OPEN_PROJECT_KEY) === deletedId) {
+        localStorage.removeItem(LAST_OPEN_PROJECT_KEY);
+      }
+    } catch (e) {
+      console.error('failed to clean up localStorage for deleted project', e);
     }
     // Reset the authoring UI back to "no project loaded" — don't leave
     // stale references to data that no longer exists on disk.
@@ -1381,7 +1460,7 @@
       loadProject(project.id);
     });
 
-    Timeline.init({ getProject: () => project, changeCb: onTimelineChange, seekCb: onSeek, punchChangeCb: onPunchChange, selectionChangeCb: updateSelectionButtons });
+    Timeline.init({ getProject: () => project, changeCb: onTimelineChange, seekCb: onSeek, punchChangeCb: onPunchChange, selectionChangeCb: updateSelectionButtons, viewStateChangeCb: persistViewStateDebounced });
   }
 
   // Same as reloadCurvesIfRecorded() but safe to call even when the
@@ -1413,6 +1492,24 @@
       console.error('failed to fetch /api/limits, using fallback motionTrackLimit', e);
     }
     await refreshProjectList();
+    // "Maintain a consistent experience on page reload" — if a project
+    // was open last time this browser loaded the app, reopen it
+    // automatically instead of leaving the user back at the blank
+    // "— select project —" state. Guarded against a stale id (the saved
+    // project was since deleted, or this is a different server/dataset
+    // entirely) by checking it's still actually present in the FRESH
+    // list just fetched above — silently falls back to the pre-existing
+    // "nothing selected" behavior rather than erroring, since this is
+    // pure convenience, not a hard requirement.
+    try {
+      const lastProjectId = localStorage.getItem(LAST_OPEN_PROJECT_KEY);
+      if (lastProjectId) {
+        const stillExists = Array.from(el('projectSelect').options).some((o) => o.value === lastProjectId);
+        if (stillExists) await loadProject(lastProjectId);
+      }
+    } catch (e) {
+      console.error('failed to auto-reopen last project', e);
+    }
     // BUG FIX: the "Run on device" playback-service panel's project
     // dropdown (#playbackServiceProjectSelect) was wired up with a
     // populate function (refreshPlaybackServiceProjectList(), defined

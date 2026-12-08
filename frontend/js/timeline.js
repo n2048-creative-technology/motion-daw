@@ -80,6 +80,16 @@ const Timeline = (() => {
   let onChange = null; // callback(trackType, trackId) when user edits something -> app.js persists + syncs
   let onSeek = null; // callback(timeSec) when user clicks ruler/marker to seek
   let onPunchChange = null; // callback({punchIn, punchOut}|null) when user drag-selects a segment on the ruler
+  // "Maintain a consistent experience on page reload" — fired (debounced
+  // by app.js, not here — this module just reports every raw change)
+  // whenever zoom (either axis) or scroll position changes, so app.js
+  // can persist {pxPerSec, vZoomFactor, scrollLeft, scrollTop} to
+  // localStorage per-project and restore it via setViewState() on the
+  // NEXT load of that same project, instead of always resetting to
+  // fitAll(). Optional (null-checked at every call site) since not
+  // every embedder of this module needs view-state persistence.
+  let onViewStateChange = null;
+  function notifyViewStateChange() { if (onViewStateChange) onViewStateChange(getViewState()); }
   let draggingPoint = null; // {trackId, pointId}
   let liveValues = {}; // trackId -> current live value (recording / playback) for mixer sync (handled in app.js, not here)
   // Clip drag state (audio tracks) — {trackId, clipId, startClientX,
@@ -349,20 +359,23 @@ const Timeline = (() => {
     thumb.style.left = (scrollFraction * maxThumbLeft) + 'px';
   }
 
-  function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb }) {
+  function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb, viewStateChangeCb }) {
     onChange = changeCb;
     onSeek = seekCb;
     onPunchChange = punchChangeCb || null;
     onSelectionChange = selectionChangeCb || null;
+    onViewStateChange = viewStateChangeCb || null;
     document.getElementById('zoomRange').addEventListener('input', (e) => {
       pxPerSec = Number(e.target.value);
       render();
+      notifyViewStateChange();
     });
     const vZoom = document.getElementById('vZoomRange');
     if (vZoom) {
       vZoom.addEventListener('input', (e) => {
         vZoomFactor = Number(e.target.value);
         render();
+        notifyViewStateChange();
       });
     }
     const fitBtn = document.getElementById('btnFitAll');
@@ -376,7 +389,7 @@ const Timeline = (() => {
     // shared with render()) instead of a dedicated blank strip taking
     // up its own row. This block wires the live 'scroll' listener plus
     // the thumb's own drag-to-scroll gesture (mouse + touch).
-    realScrollEl().addEventListener('scroll', syncRulerScrollThumb);
+    realScrollEl().addEventListener('scroll', () => { syncRulerScrollThumb(); notifyViewStateChange(); });
 
     // Dragging the thumb itself scrolls #timelineScroll — the reverse
     // direction of the sync above (that one reacts to scroll changes;
@@ -878,6 +891,52 @@ const Timeline = (() => {
 
     render();
     scrollEl.scrollLeft = Math.max(0, timeToX(paddedT0));
+  }
+
+  // ---- View-state persistence ("maintain a consistent experience on
+  // page reload") ----
+  // getViewState() snapshots everything a reload would otherwise lose:
+  // horizontal zoom (pxPerSec), vertical zoom (vZoomFactor), and the
+  // real scroll position (both axes) of #timelineScroll. setViewState()
+  // is the inverse, applied by app.js right after a project loads —
+  // app.js decides whether to call fitAll() (first time ever opening
+  // this project) or setViewState() (a previously-saved view exists for
+  // it), this module itself has no opinion on which. Scroll restoration
+  // happens on the NEXT frame (via requestAnimationFrame), not
+  // synchronously — render() must finish laying out the (now
+  // differently-zoomed) content first, or the browser clamps scrollLeft/
+  // scrollTop to the OLD (pre-render) content size and the restore
+  // silently truncates to whatever fit at the stale size.
+  function getViewState() {
+    const scrollEl = document.getElementById('timelineScroll');
+    return {
+      pxPerSec,
+      vZoomFactor,
+      scrollLeft: scrollEl ? scrollEl.scrollLeft : 0,
+      scrollTop: scrollEl ? scrollEl.scrollTop : 0,
+    };
+  }
+  function setViewState(state) {
+    if (!state) return;
+    if (typeof state.pxPerSec === 'number') {
+      pxPerSec = Math.max(PX_PER_SEC_MIN, Math.min(PX_PER_SEC_MAX, state.pxPerSec));
+      const zoomRangeEl = document.getElementById('zoomRange');
+      if (zoomRangeEl) zoomRangeEl.value = pxPerSec;
+    }
+    if (typeof state.vZoomFactor === 'number') {
+      vZoomFactor = Math.max(VZOOM_MIN, Math.min(VZOOM_MAX, state.vZoomFactor));
+      const vZoomRangeEl = document.getElementById('vZoomRange');
+      if (vZoomRangeEl) vZoomRangeEl.value = vZoomFactor;
+    }
+    render();
+    const scrollEl = document.getElementById('timelineScroll');
+    if (scrollEl) {
+      requestAnimationFrame(() => {
+        scrollEl.scrollLeft = state.scrollLeft || 0;
+        scrollEl.scrollTop = state.scrollTop || 0;
+        syncRulerScrollThumb();
+      });
+    }
   }
 
   // ---- Zoom to selected points ----
@@ -1727,7 +1786,7 @@ const Timeline = (() => {
   return {
     init, setProject, setDuration, setPlayhead, render, drawMotionCurve,
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
-    zoomSelected, zoomToTimeframe,
+    zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
     isTouchMultiSelect, setTouchMultiSelect,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),

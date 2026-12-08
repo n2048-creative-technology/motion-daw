@@ -3104,3 +3104,67 @@ No production restart required (pure frontend changes — the server's
 `transport_position` handler was already correct) — confirmed live via
 direct `curl` checks, both live projects' data untouched.
 
+## Page-reload persistence: last-open project + zoom/scroll view state
+
+"If I reload the page while working on a project, the project is gone
+and I need to open it and do it all again if I moved the zoom and
+positions. Find a way to maintain a consistent experience on page
+reload."
+
+Two independent `localStorage`-backed mechanisms, both deliberately
+client-side-only — NOT sent to the server or saved into the project
+JSON, same posture as the mono-mix toggle from an earlier pass. This
+is pure per-browser UI convenience state, not project data another
+viewer (or this same person on a different device) should inherit.
+
+1. **Last-open project** (`webdaw.lastOpenProjectId`) — written every
+   time `loadProject()` successfully completes. `init()` reads it back
+   on a fresh page load and auto-reopens that same project instead of
+   leaving the user at the blank "— select project —" dropdown.
+   Guarded against staleness (the saved project was since deleted, or
+   this is pointed at a different server/dataset) by checking the id
+   is still actually present in the freshly-fetched project list before
+   trying to load it — silently falls back to the pre-existing
+   nothing-selected state rather than erroring.
+
+2. **Per-project view state** (`webdaw.viewState.<projectId>`, keyed
+   PER PROJECT so switching between several projects in one session
+   doesn't have them fight over a shared zoom/scroll slot) — horizontal
+   zoom (`pxPerSec`), vertical zoom (`vZoomFactor`), and scroll position
+   (both axes) of `#timelineScroll`. `timeline.js` gained
+   `getViewState()`/`setViewState()` plus a new `viewStateChangeCb` init
+   hook that fires on every zoom-slider `input` event and every real
+   `#timelineScroll` scroll event; `app.js` debounces those into
+   `localStorage` writes (400ms) so a drag doesn't spam dozens of writes
+   a second. `loadProject()` now checks for a saved view state first —
+   if one exists, `setViewState()` restores it; only a genuinely
+   first-ever open of a project still falls back to the pre-existing
+   `fitAll()` behavior. Scroll restoration happens one
+   `requestAnimationFrame` after the zoom-driven `render()`, not
+   synchronously — the browser clamps `scrollLeft`/`scrollTop` to
+   whatever the OLD (pre-render, pre-rezoom) content size allowed, so
+   restoring before the new layout settles would silently truncate the
+   saved position.
+
+`deleteCurrentProject()` also now cleans up that project's saved view
+state (and clears the last-open pointer if it pointed at the thing
+just deleted), so a future reload doesn't carry dead references around
+longer than necessary — though `init()`'s own staleness guard would
+have caught it gracefully either way.
+
+**Verified** via a REAL simulated page reload (`Page.navigate` to the
+exact same URL, not just re-running code in the same page): loaded the
+Sample Project, changed zoom to 150 and scrolled to 350px, waited past
+the debounce, reloaded — confirmed after reload the project was
+auto-reopened (`currentProjectLabel` correctly showed "Project: Sample
+Project" with zero manual re-selection), zoom was restored to 150 (not
+reset to `fitAll()`'s computed default), and scroll position was
+restored to 350px. Also tested the stale-id guard directly (planted a
+nonexistent project id as the "last open" pointer, reloaded) — no
+crash, no attempted load, silently fell back to the empty state as
+designed.
+
+No production restart required (pure frontend changes) — confirmed
+live via direct `curl` checks against the deployed JS, both live
+projects' data untouched throughout.
+
