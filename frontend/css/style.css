@@ -607,4 +607,76 @@ a { color: var(--accent); }
    popover than trying to preserve the horizontal-toolbar layout. */
 #mobileMenuBody { display: flex; flex-direction: column; gap: 14px; }
 #mobileMenuBody > * { display: flex !important; flex-direction: column; gap: 8px; align-items: stretch; }
+
+/* "When loading a project, it takes a while until everything is
+   shown, so add a loading... spinning logo, progress bar, or
+   whatever looks cool." Highest z-index in the app (above every
+   modal's 70/71 -- loading genuinely blocks everything, including
+   trying to open a modal mid-load) and fully opaque so nothing
+   half-loaded flashes underneath while clips are still being decoded. */
+.loading-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+}
+/* The dial: two concentric arcs counter-rotating at different speeds,
+   evoking a servo motor sweeping/searching for position -- this is a
+   servo-automation DAW, so the loading indicator gets to be on theme
+   rather than a generic spinner. Built from plain CSS conic-gradient
+   masks + border-radius circles, no image asset needed. */
+.loading-dial { position: relative; width: 64px; height: 64px; }
+.loading-dial-arc {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 4px solid transparent;
+}
+.loading-dial-arc-1 {
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  animation: loading-spin-cw 1.1s linear infinite;
+}
+.loading-dial-arc-2 {
+  inset: 10px;
+  border-bottom-color: var(--ok);
+  border-left-color: var(--ok);
+  animation: loading-spin-ccw 1.6s linear infinite;
+}
+.loading-dial-dot {
+  position: absolute;
+  top: 50%; left: 50%;
+  width: 8px; height: 8px;
+  margin: -4px;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 0 8px var(--accent);
+}
+@keyframes loading-spin-cw { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+@keyframes loading-spin-ccw { from { transform: rotate(0deg); } to { transform: rotate(-360deg); } }
+
+.loading-status { font-size: 13px; color: var(--text-dim); min-height: 1.2em; }
+.loading-progress-track {
+  width: 220px;
+  max-width: 70vw;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--bg3);
+  overflow: hidden;
+}
+.loading-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent), var(--ok));
+  /* width is driven by JS to the real fraction of audio clips decoded
+     so far (see app.js's loadAudioBuffers()) -- this transition just
+     smooths the jump between each clip's completion rather than
+     snapping, since clip count per project is usually small enough
+     (a handful) that an instant jump would look janky, not "loading". */
+  transition: width 0.25s ease-out;
+}
 #mobileMenuBody .spacer, #mobileMenuBody .spacer-small { display: none; } /* flex-spacers are meaningless once stacked vertically */

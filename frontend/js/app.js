@@ -208,43 +208,77 @@
     return list;
   }
 
+  // "When loading a project, it takes a while until everything is
+  // shown, so add a loading... spinning logo, progress bar, or
+  // whatever looks cool." The overlay itself (dial animation) is pure
+  // CSS -- these three helpers just toggle visibility and drive the
+  // status text / progress bar width from real load-phase data. Kept
+  // tiny and dependency-free on purpose: this only ever needs to be
+  // called from loadProject() below.
+  function showLoadingOverlay(status) {
+    el('loadingOverlay').style.display = 'flex';
+    setLoadingStatus(status);
+    setLoadingProgress(0);
+  }
+  function hideLoadingOverlay() {
+    el('loadingOverlay').style.display = 'none';
+  }
+  function setLoadingStatus(text) {
+    el('loadingStatus').textContent = text;
+  }
+  function setLoadingProgress(fraction) {
+    el('loadingProgressBar').style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+  }
+
   async function loadProject(id) {
-    project = await Api.getProject(id);
-    el('projectSelect').value = id;
-    Ws.send({ type: 'select_project', projectId: id });
-    await loadAudioBuffers();
-    Timeline.setProject(project);
-    Timeline.setDuration(Math.max(AudioEngine.longestDuration(), maxCurveTime() + 5, 60));
-    // "Maintain a consistent experience on page reload" — if this
-    // project has a previously-saved view state (zoom + scroll
-    // position), restore it instead of always resetting to fitAll().
-    // This covers BOTH the literal page-reload case AND simply
-    // re-opening a project you'd zoomed into earlier in the same
-    // session — both are "I don't want to redo my zoom/scroll work"
-    // from the user's point of view, so one mechanism serves both.
-    // First time ever opening a project (no saved state yet) still
-    // falls back to the pre-existing fitAll() behavior.
-    const savedView = loadSavedViewState(id);
-    if (savedView) {
-      Timeline.setViewState(savedView);
-    } else {
-      Timeline.fitAll();
-    }
-    Timeline.render();
-    Mixer.render(project);
-    Mixer.setVisible(el('mixerToggle').checked);
-    el('projectStatus').textContent = `loaded: ${project.name}`;
-    el('currentProjectLabel').textContent = `Project: ${project.name}`;
-    updateAddMotionTrackButton();
-    recordingPass = {};
-    capturedSamples = {};
-    el('btnDeleteProject').disabled = false;
-    el('btnExportProject').disabled = false;
-    await refreshSnapshotStatus();
+    // "Add a loading... spinning logo, progress bar, or whatever looks
+    // cool" -- shown for the whole duration of this function (every
+    // real phase: fetching the project doc, decoding+peak-computing
+    // each audio clip, then the existing timeline/mixer render work),
+    // hidden again in a `finally` so it can never get stuck on screen
+    // if any phase throws partway through.
+    showLoadingOverlay('Loading project…');
     try {
-      localStorage.setItem(LAST_OPEN_PROJECT_KEY, id);
-    } catch (e) {
-      console.error('failed to persist last-open project id', e);
+      project = await Api.getProject(id);
+      el('projectSelect').value = id;
+      Ws.send({ type: 'select_project', projectId: id });
+      await loadAudioBuffers();
+      setLoadingStatus('Rendering timeline…');
+      Timeline.setProject(project);
+      Timeline.setDuration(Math.max(AudioEngine.longestDuration(), maxCurveTime() + 5, 60));
+      // "Maintain a consistent experience on page reload" — if this
+      // project has a previously-saved view state (zoom + scroll
+      // position), restore it instead of always resetting to fitAll().
+      // This covers BOTH the literal page-reload case AND simply
+      // re-opening a project you'd zoomed into earlier in the same
+      // session — both are "I don't want to redo my zoom/scroll work"
+      // from the user's point of view, so one mechanism serves both.
+      // First time ever opening a project (no saved state yet) still
+      // falls back to the pre-existing fitAll() behavior.
+      const savedView = loadSavedViewState(id);
+      if (savedView) {
+        Timeline.setViewState(savedView);
+      } else {
+        Timeline.fitAll();
+      }
+      Timeline.render();
+      Mixer.render(project);
+      Mixer.setVisible(el('mixerToggle').checked);
+      el('projectStatus').textContent = `loaded: ${project.name}`;
+      el('currentProjectLabel').textContent = `Project: ${project.name}`;
+      updateAddMotionTrackButton();
+      recordingPass = {};
+      capturedSamples = {};
+      el('btnDeleteProject').disabled = false;
+      el('btnExportProject').disabled = false;
+      await refreshSnapshotStatus();
+      try {
+        localStorage.setItem(LAST_OPEN_PROJECT_KEY, id);
+      } catch (e) {
+        console.error('failed to persist last-open project id', e);
+      }
+    } finally {
+      hideLoadingOverlay();
     }
   }
 
@@ -262,26 +296,62 @@
     // full writeup. Peaks are cached per-CLIP (clip._peaks), not per-
     // track, since a track can now hold several independently-loaded
     // clips each needing their own waveform.
+    //
+    // This is the genuinely slow, measurable phase of a project load —
+    // each clip is a real network fetch + audio decode + peak
+    // computation, done one at a time — so it drives the loading
+    // overlay's progress bar and status text with REAL counts (not a
+    // fake/simulated progression): "Loading audio 2 of 5…" and the bar
+    // filling in exact 1/total increments as each clip finishes,
+    // whether it succeeds or fails (a failed clip still counts as
+    // "done" for progress purposes — it just logs and moves on, same
+    // as before this change).
+    const allClips = [];
     for (const track of project.audioTracks) {
       for (const clip of track.clips || []) {
-        if (!clip.fileName) continue;
-        try {
-          const buf = await AudioEngine.loadClip(clip.id, track.id, `/audio/${project.id}/${clip.fileName}`, clip.startTime);
-          clip._peaks = Waveform.computePeaks(buf, 1200);
-        } catch (e) {
-          console.error('failed to load audio for clip', clip.id, 'on track', track.id, e);
-        }
+        if (clip.fileName) allClips.push({ track, clip });
       }
+    }
+    let done = 0;
+    if (allClips.length === 0) {
+      // No audio clips at all (a motion-only project, or one not yet
+      // populated) — nothing to iterate, so just show the bar as
+      // complete rather than leaving it sitting at 0% while this
+      // phase is technically still "in progress" for zero items.
+      setLoadingProgress(1);
+    }
+    for (const { track, clip } of allClips) {
+      setLoadingStatus(`Loading audio ${done + 1} of ${allClips.length}…`);
+      try {
+        const buf = await AudioEngine.loadClip(clip.id, track.id, `/audio/${project.id}/${clip.fileName}`, clip.startTime);
+        clip._peaks = Waveform.computePeaks(buf, 1200);
+      } catch (e) {
+        console.error('failed to load audio for clip', clip.id, 'on track', track.id, e);
+      }
+      done += 1;
+      setLoadingProgress(done / allClips.length);
     }
   }
 
   async function createNewProject() {
     const name = prompt('Project name:', 'Untitled Project');
     if (name === null) return;
-    const doc = await Api.createProject(name);
-    await refreshProjectList();
-    await refreshPlaybackServiceProjectList();
-    await loadProject(doc.id);
+    // Show the loading overlay for the WHOLE operation, not just the
+    // inner loadProject() call -- creating the project + refreshing
+    // both project-picker lists are real network round-trips too, and
+    // "New Project" can otherwise sit with no feedback at all for a
+    // moment before loadProject() even starts (confirmed via a
+    // throttled-network test: without this, the overlay didn't appear
+    // until noticeably after the button click).
+    showLoadingOverlay('Creating project…');
+    try {
+      const doc = await Api.createProject(name);
+      await refreshProjectList();
+      await refreshPlaybackServiceProjectList();
+      await loadProject(doc.id); // re-shows/updates the overlay itself; hideLoadingOverlay() in its own finally is still correct here
+    } finally {
+      hideLoadingOverlay();
+    }
   }
 
   // "Add an option to Export and Download the project as a project
@@ -325,6 +395,7 @@
   // this deliberately never overwrites an existing project by the
   // bundle's original id.
   async function importProjectFile(file) {
+    showLoadingOverlay('Importing project…');
     try {
       const doc = await Api.importProject(file);
       await refreshProjectList();
@@ -332,6 +403,8 @@
       await loadProject(doc.id);
     } catch (e) {
       alert('Import failed: ' + e.message);
+    } finally {
+      hideLoadingOverlay();
     }
   }
 

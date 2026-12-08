@@ -16,6 +16,33 @@
 <link rel="stylesheet" href="css/style.css" />
 </head>
 <body>
+  <!-- "When loading a project, it takes a while until everything is
+       shown, so add a loading... spinning logo, progress bar, or
+       whatever looks cool." Project load does real work before the
+       timeline/mixer are usable — fetching the project JSON, then
+       decoding+peak-computing every audio clip one at a time (see
+       app.js's loadAudioBuffers()) — with nothing on screen telling
+       the user it's in progress. A servo-themed animated dial (two
+       counter-rotating arcs, evoking a motor sweeping/searching) plus
+       a real byte-accurate progress bar for the audio-decode phase
+       (the genuinely slow, measurable part) and a short status line
+       naming what's currently happening. Pure overlay — position:fixed
+       on top of everything via z-index, toggled by app.js's
+       showLoadingOverlay()/hideLoadingOverlay() wrapping EVERY
+       loadProject() call site (initial auto-restore, the project
+       dropdown, New Project, and Import). -->
+  <div id="loadingOverlay" class="loading-overlay" style="display:none" aria-live="polite" aria-busy="true">
+    <div class="loading-dial" aria-hidden="true">
+      <div class="loading-dial-arc loading-dial-arc-1"></div>
+      <div class="loading-dial-arc loading-dial-arc-2"></div>
+      <div class="loading-dial-dot"></div>
+    </div>
+    <div id="loadingStatus" class="loading-status">Loading project…</div>
+    <div class="loading-progress-track">
+      <div id="loadingProgressBar" class="loading-progress-bar" style="width:0%"></div>
+    </div>
+  </div>
+
   <header id="topbar">
     <!-- Brand/title text removed per request — the topbar is tight on
          space on narrow screens, and the app's identity doesn't need

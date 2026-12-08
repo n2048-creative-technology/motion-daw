@@ -4017,3 +4017,61 @@ Cleaned up all test-induced state from this round's verification
 (stray recorded points, armed/muted flags, and a test MIDI binding on
 Pan Sweep and Pulse FX), confirmed restored to exactly match
 production's own live baseline before finishing.
+
+## Loading overlay for project load
+
+"When loading a project, it takes a while until everything is shown,
+so add a loading... spinning logo, progress bar, or whatever looks
+cool."
+
+`loadProject()` was already doing real, sometimes-slow work with
+nothing on screen acknowledging it: fetching the project JSON, then
+decoding + computing waveform peaks for every audio clip one at a
+time (the genuinely slow, measurable part — a real network fetch +
+audio decode per clip), then the timeline/mixer render. Added a
+full-screen `#loadingOverlay`:
+
+- A servo-themed animated dial (two counter-rotating CSS arcs around a
+  center dot — no image asset) rather than a generic spinner, since
+  this is a servo-automation DAW.
+- A status line naming the current phase: "Loading project…" →
+  "Loading audio N of M…" (updated per-clip, not simulated) →
+  "Rendering timeline…".
+- A progress bar driven by REAL clip-count fractions (0/N, 1/N, 2/N…
+  up to N/N) during the audio-decode phase, not a fake/simulated
+  animation. A project with zero audio clips shows the bar as
+  immediately complete for that phase rather than sitting at 0%.
+- Wraps every call site that can trigger a project load: the initial
+  page-load auto-restore of the last-open project, the project
+  dropdown, "New Project", and "Import project" — the latter two were
+  specifically extended to cover their OWN network round-trips
+  (create/import + refreshing both project-picker lists) as well,
+  not just the inner `loadProject()` — confirmed via a throttled-
+  network test that without this, "New Project" showed no feedback
+  at all for a moment before the overlay would otherwise first appear.
+- `finally`-blocked everywhere it's shown, so a failed load (confirmed
+  via a forced-failure test) can never leave the overlay stuck on
+  screen.
+
+**Verified** via real browser automation with throttled network
+conditions (slow enough to actually observe the progression, since a
+local project load is normally too fast to see on localhost):
+confirmed the overlay appears and the progress bar advances in exact
+1/3, 2/3, 3/3 steps for a 3-clip project, confirmed it disappears
+cleanly once the timeline is rendered, confirmed the SAME behavior on
+the automatic page-reload/auto-restore path (not just a manual
+dropdown click), confirmed "New Project" now shows the overlay
+immediately on click under throttling, confirmed a forced
+`loadProject()` failure still correctly hides the overlay instead of
+leaving it stuck, and confirmed zero console errors during a normal
+load.
+
+Pure frontend change — no production restart needed, confirmed live.
+Cleaned up extensive test-induced pollution from this round AND
+discovered (and fixed) leftover corruption from an EARLIER round's
+testing that had never been fully cleaned up (Tilt Ramp and Gate
+Steps had been left at 6/7 curve points instead of their correct
+55/23) — restored both tracks' exact curves from the project's own
+snapshot file (a clean pre-corruption reference), verified the test
+server and production now match byte-for-byte on every motion/audio
+track's state.
