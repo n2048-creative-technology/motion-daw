@@ -12,8 +12,8 @@ build log — when they disagree, treat a mismatch as a candidate bug
 ## 1. Purpose & architecture summary
 
 Browser-based multitrack DAW-style editor for choreographing servo
-motion automation synced to multichannel audio, for Olga Micinska's
-residency installation. No build step (vanilla JS + Canvas). Backend
+motion automation synced to multichannel audio. No build step (vanilla
+JS + Canvas). Backend
 is Node/Express/`ws`, holding shared transport state and serial
 output; all audio playback and MIDI input happen client-side in the
 browser (Web Audio API, Web MIDI API) — see README "MIDI input

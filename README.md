@@ -1,25 +1,29 @@
-# Servo Web DAW — Olga Micinska residency
+# Servo Web DAW
 
 Browser-based, multitrack DAW-style GUI for choreographing servo motion
 automation synced to multichannel audio, driving real ESP32 "Master"
 hardware over the existing serial protocol, with MIDI-controller-driven
-live automation recording. Built inside the existing `servo-motion-controller`
-repo, under `web-daw/`, without touching `firmware/`, `scripts-tools/`, or
-`docs/`.
+live automation recording. Built as a companion app for the
+[servo-motion-controller](https://github.com/n2048-creative-technology/servo-motion-controller)
+firmware/hardware project — this app choreographs the motion, that repo
+is what actually drives the servos. Originally developed inside that
+repo under `web-daw/`, without touching its `firmware/`, `scripts-tools/`,
+or `docs/`, then split out to its own repo.
 
 ## Scope
 
-This app exists to let an artist (Olga Micinska, Rijksakademie residency)
-choreograph **physical servo motion** — pan/tilt heads, gates, pulses —
-in lockstep with a **multichannel audio piece**, the same way a video
-editor lines up cuts to a soundtrack, except the "cuts" are motor
-positions driven out over a serial link to real ESP32 hardware. It is
-not a general-purpose audio DAW: there's no mixing/EQ/effects chain,
-and audio tracks exist to be a *timing reference* for the motion
-automation, not a mix to be produced. Everything is built to run
-**headless on a Raspberry Pi 5** at the eventual installation site,
-reachable over Tailscale from any browser (laptop, iPad, phone) for
-remote editing/monitoring without needing a dedicated workstation.
+This app exists to choreograph **physical servo motion** — pan/tilt
+heads, gates, pulses — in lockstep with a **multichannel audio piece**,
+the same way a video editor lines up cuts to a soundtrack, except the
+"cuts" are motor positions driven out over a serial link to real ESP32
+hardware (see [servo-motion-controller](https://github.com/n2048-creative-technology/servo-motion-controller)
+for that firmware). It is not a general-purpose audio DAW: there's no
+mixing/EQ/effects chain, and audio tracks exist to be a *timing
+reference* for the motion automation, not a mix to be produced.
+Everything is built to run **headless on a Raspberry Pi 5** at the
+eventual installation site, reachable over Tailscale from any browser
+(laptop, iPad, phone) for remote editing/monitoring without needing a
+dedicated workstation.
 
 ## Features
 
