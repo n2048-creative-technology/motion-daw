@@ -3827,3 +3827,44 @@ Pure frontend change — no production restart needed, confirmed live.
 Cleaned up 2 stray curve points (Pan Sweep, Pulse FX) left over from
 double-click hit-testing during this round's verification, restored
 to the known baseline.
+
+## Fixed: scrolling over track names blocked vertical scroll entirely
+
+Bug report, verbatim: "on the laptop, if I scroll over the track
+names, the time data moves sideways, but now I can't scroll through
+the tracks vertically."
+
+Root cause: the wheel handler added for anchored zoom/pan (see the
+earlier "more intuitive scroll and zoom" work) redirected EVERY plain
+wheel event — `deltaX + deltaY` combined — into horizontal time-pan,
+and called `preventDefault()` unconditionally. That blocked the
+browser's own native vertical scroll on `#timelineScroll` completely,
+even for an ordinary mouse wheel or a trackpad's vertical-only scroll
+gesture, which has no `deltaX` at all — there was no longer ANY way to
+scroll down to see tracks below the fold once there were more tracks
+than fit on screen.
+
+Fixed by only hijacking the gesture into horizontal pan when there's
+an actual horizontal signal to honor: a genuine two-finger trackpad
+horizontal swipe (`|deltaX| > |deltaY|`), or Shift+wheel (the standard
+cross-app convention other DAWs and most apps use for "scroll this
+vertical thing horizontally instead"). A plain vertical scroll/wheel
+tick — deltaY-dominant, no Shift held — now falls through completely
+untouched (no `preventDefault()`, no `scrollLeft` write), so the
+browser's native vertical scroll runs exactly as it would on any other
+scrollable list. Ctrl/Cmd+scroll (anchored zoom) is unaffected —
+checked first, before this logic runs at all.
+
+**Verified** via real CDP-dispatched wheel events (not just JS
+`dispatchEvent`, which doesn't trigger genuine browser scrolling) at
+each of the four gesture combinations: plain vertical scroll over the
+track-names column now moves `scrollTop` and leaves `scrollLeft`
+untouched (the exact repro — previously neither direction worked);
+a genuine horizontal-dominant swipe still pans `scrollLeft` only;
+Shift+wheel still pans `scrollLeft`; and Ctrl+wheel still zooms
+(`pxPerSec` changes) — all four confirmed independently with scroll
+position reset between each.
+
+Pure frontend change — no production restart needed, confirmed live.
+No project data was touched this round (only scroll/zoom view state,
+nothing persisted).

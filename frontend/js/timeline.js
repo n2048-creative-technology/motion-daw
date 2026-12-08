@@ -529,14 +529,36 @@ const Timeline = (() => {
         e.preventDefault();
         const factor = Math.exp(-e.deltaY * 0.01);
         zoomAnchored(factor, e.clientX);
-      } else {
-        // Plain scroll/swipe -> pan. deltaX (present on real horizontal
-        // trackpad swipes) is honored too, added to deltaY, so a
-        // horizontal-only swipe pans correctly instead of doing nothing
-        // just because deltaY happened to be ~0 for that gesture.
-        e.preventDefault();
-        scrollEl().scrollLeft += e.deltaX + e.deltaY;
+        return;
       }
+      // "On the laptop, if I scroll over the track names, the time
+      // data moves sideways, but now I can't scroll through the
+      // tracks vertically." -- this used to redirect EVERY plain wheel
+      // event (deltaX + deltaY combined) into horizontal time-pan,
+      // unconditionally calling preventDefault() -- which blocked the
+      // browser's own native vertical scroll on #timelineScroll
+      // entirely, even when there were more tracks than fit on screen
+      // and deltaY was the ONLY signal available (an ordinary mouse
+      // wheel, or a trackpad's vertical-only scroll gesture, has no
+      // deltaX at all). Fixed by only hijacking the gesture into a
+      // horizontal pan when there's an actual HORIZONTAL signal to
+      // honor -- a genuine trackpad two-finger horizontal swipe
+      // (|deltaX| > |deltaY|) or an explicit Shift+wheel (the standard
+      // cross-app convention for "scroll this vertical list
+      // horizontally" -- Ableton/Logic/etc. all use it the same way).
+      // A plain vertical scroll/wheel tick (deltaY-dominant, no Shift)
+      // now falls through untouched -- no preventDefault, no scrollLeft
+      // write -- so the browser's native vertical scroll runs exactly
+      // as it would on any other scrollable list.
+      if (e.shiftKey) {
+        e.preventDefault();
+        scrollEl().scrollLeft += e.deltaY !== 0 ? e.deltaY : e.deltaX;
+      } else if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        e.preventDefault();
+        scrollEl().scrollLeft += e.deltaX;
+      }
+      // else: vertical-dominant plain scroll -- let it fall through to
+      // the browser's native vertical scroll (do nothing here).
     }, { passive: false });
     // Middle-mouse-button drag — button index 1. mousedown fires on
     // whatever element is directly under the cursor (could be a canvas),
