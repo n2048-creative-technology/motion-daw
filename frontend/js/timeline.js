@@ -1712,11 +1712,18 @@ const Timeline = (() => {
   }
 
   function openPointEditor(track, point, canvas) {
-    const pop = document.getElementById('pointEditor');
-    pop.style.display = 'flex';
-    const rect = canvas.getBoundingClientRect();
-    pop.style.left = Math.min(window.innerWidth - 220, rect.left + timeToX(point.t) + 10) + 'px';
-    pop.style.top = Math.max(10, rect.top + valueToY(point.v, track, canvas.height) - 50) + 'px';
+    // "Some modals are still not centered, the modal to edit automation
+    // points is one of them" -- this used to manually position itself
+    // near the clicked point via style.left/top with only a partial,
+    // one-edge clamp (see the removed Math.min/Math.max calls, which
+    // never accounted for the right/bottom/orientation at all). Now
+    // reuses the exact same window.openModal()/closeAllModals()
+    // machinery every other modal in the app already gets centering +
+    // viewport-fit + orientation-safety from for free (see index.html's
+    // #pointEditor, now a real .modal-dialog, and app.js's MODAL_IDS,
+    // which #pointEditor was added to specifically so Escape/backdrop-
+    // click/one-modal-at-a-time all work identically here too).
+    window.openModal('pointEditor');
     document.getElementById('peTime').value = point.t.toFixed(3);
     document.getElementById('peValue').value = point.v.toFixed(2);
     document.getElementById('peInterp').value = point.interp || 'linear';
@@ -1727,7 +1734,7 @@ const Timeline = (() => {
       point.interp = document.getElementById('peInterp').value;
       track.curve.points.sort((a, b) => a.t - b.t);
       onChange('motion-point-update', track.id, point);
-      pop.style.display = 'none';
+      window.closeAllModals();
       render();
     };
     document.getElementById('peDelete').onclick = () => {
@@ -1735,10 +1742,10 @@ const Timeline = (() => {
       onChange('motion-point-delete', track.id, point);
       const set = selectedPoints.get(track.id);
       if (set) { set.delete(point.id); if (set.size === 0) selectedPoints.delete(track.id); notifySelectionChange(); }
-      pop.style.display = 'none';
+      window.closeAllModals();
       render();
     };
-    document.getElementById('peClose').onclick = () => { pop.style.display = 'none'; };
+    document.getElementById('peClose').onclick = () => { window.closeAllModals(); };
   }
 
   // ---- Track name/color editor — floating modal, shared by audio and

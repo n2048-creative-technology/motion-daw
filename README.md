@@ -3774,3 +3774,56 @@ Mixer with no gap where the checkbox used to sit.
 
 Pure frontend change — no production restart needed, confirmed live.
 No project data was touched this round.
+
+## Automation-point editor + Keyboard shortcuts converted to real modals
+
+"Some modals are still not centered, the modal to edit automation
+points is one of them. Also make sure that modals appear fully
+visible in screen regardless screen orientation."
+
+Found two genuine holdouts that were never part of the shared,
+centered `.modal-dialog` system every other modal in the app uses:
+
+1. **`#pointEditor`** (opened by double-clicking/double-tapping a
+   curve point to edit its time/value/interpolation) — a `.popover`
+   manually positioned via `style.left`/`style.top` computed from the
+   clicked point's on-screen pixel. It had exactly ONE partial clamp
+   (`Math.min(window.innerWidth - 220, ...)` on the left edge only) —
+   nothing stopped it from opening partially off the right, top, or
+   bottom edge, and nothing accounted for orientation at all. This is
+   specifically the modal the report named.
+2. **`#shortcutsPopover`** (the ⌨ Shortcuts / `?`-key keyboard
+   reference, 16 rows) — fixed at `top:70px; right:20px` with no
+   `max-height`/scroll whatsoever. As the tallest static content in
+   the app, a short landscape phone would have clipped it outright
+   with no way to scroll to the hidden rows.
+
+Both converted to real `.modal-dialog` elements (header + close
+button, added to `MODAL_IDS`), dropping their bespoke positioning
+code entirely in favor of the shared `top:50%/left:50%/
+transform:translate(-50%,-50%)` + `max-width:min(92vw,520px)` +
+`max-height:85vh` + `overflow-y:auto` + `overflow-x:hidden` rules
+every other modal already gets centering, viewport-fit, and
+orientation-safety from for free — `openPointEditor()` now just calls
+the shared `window.openModal('pointEditor')` instead of computing
+pixel coordinates, and `toggleShortcutsPopover()` now calls
+`openModal`/`closeAllModals` instead of toggling `style.display`
+directly. The now-fully-dead `.popover` CSS class (no element uses it
+anymore) was removed rather than left as cruft.
+
+**Verified** via real browser automation at two small/awkward
+viewports (320×568 narrow portrait, 667×320 short landscape — the
+exact kind of viewport a clamped-but-not-truly-centered modal breaks
+on): for both modals, confirmed zero overflow on any of the four
+edges, confirmed mathematically centered on both axes, and confirmed
+genuine internal scrolling works when content doesn't fit (the point
+editor's buttons scroll into view in landscape; all 16 shortcut rows
+scroll in the cramped landscape case) — captured via real screenshots,
+not just measured rects. Also ran a full regression pass confirming
+every other modal (Project/MIDI/Service), Escape-to-close, and the
+real close-button click still work identically after this change.
+
+Pure frontend change — no production restart needed, confirmed live.
+Cleaned up 2 stray curve points (Pan Sweep, Pulse FX) left over from
+double-click hit-testing during this round's verification, restored
+to the known baseline.

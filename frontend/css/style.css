@@ -464,19 +464,12 @@ button.danger:hover { background: #712828; }
 .mixer-strip .value-label { font-size: 10px; color: var(--text-dim); font-family: monospace; }
 .mixer-strip .binding-hint { font-size: 9px; color: var(--text-dim); text-align: center; }
 
-.popover {
-  position: fixed;
-  z-index: 50;
-  background: var(--bg2);
-  border: 1px solid var(--accent);
-  border-radius: 6px;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-}
-.popover label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+/* .popover (fixed-position, manually-positioned floating panel) is now
+   DEAD — both elements that used it (#pointEditor, #shortcutsPopover)
+   were converted to the shared, centered .modal-dialog system (see
+   their own comments in index.html for why: "some modals are still
+   not centered" / "fit entirely in screen ... regardless screen
+   orientation"). Removed rather than left as unused cruft. */
 
 .learn-btn.learning { background: var(--danger); color: #fff; }
 

@@ -303,12 +303,21 @@
        button (or the '?' key) next to the transport. Plain static list,
        no elaborate UI needed — see app.js toggleShortcutsPopover() /
        handleKeydown() for the implementation this documents, and README
-       "Keyboard shortcuts" for the per-key rationale. -->
-  <div id="shortcutsPopover" class="popover" style="display:none; position:fixed; top:70px; right:20px; max-width:320px; z-index:60">
-    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px">
-      <strong>Keyboard shortcuts</strong>
-      <button id="shortcutsPopoverClose" title="Close">✕</button>
-    </div>
+       "Keyboard shortcuts" for the per-key rationale.
+
+       "All modals should be centered and fit entirely in screen ...
+       regardless screen orientation" -- this used to be fixed-
+       positioned at top:70px/right:20px with no max-height/scroll at
+       all. With 16 shortcut rows it's one of the TALLEST pieces of
+       floating content in the app, and a hardcoded 70px top offset
+       left zero margin on a short landscape phone -- exactly the kind
+       of viewport this app explicitly targets (see the phone-landscape
+       hamburger-menu work elsewhere in this file). Converted to a real
+       .modal-dialog for the same centering + max-height:85vh +
+       overflow-y:auto + orientation-safety every other modal gets for
+       free, rather than leaving this one as a bespoke exception. -->
+  <div id="shortcutsPopover" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Keyboard shortcuts</strong><button class="modal-close" data-close-modal>✕</button></div>
     <table style="font-size:12px; border-collapse:collapse">
       <tbody>
         <tr><td style="padding:2px 10px 2px 0"><kbd>Space</kbd></td><td>Play / Stop toggle</td></tr>
@@ -383,20 +392,41 @@
        browser's native file picker defaults to showing/allowing. -->
   <input type="file" id="audioFileInput" accept="audio/wav,audio/x-wav,.wav,audio/mpeg,audio/mp3,.mp3" style="display:none" />
 
-  <!-- Track edit / point edit popovers -->
-  <div id="pointEditor" class="popover" style="display:none">
-    <label>Time (s) <input id="peTime" type="number" step="0.01" /></label>
-    <label>Value <input id="peValue" type="number" step="0.1" /></label>
-    <label>Interp (to next)
-      <select id="peInterp">
-        <option value="linear">linear</option>
-        <option value="ease">ease</option>
-        <option value="step">step</option>
-      </select>
-    </label>
-    <button id="peApply">Apply</button>
-    <button id="peDelete">Delete point</button>
-    <button id="peClose">Close</button>
+  <!-- Automation-point editor. "Some modals are still not centered,
+       the modal to edit automation points is one of them" -- this WAS
+       a point-anchored .popover with manually computed left/top
+       (positioned near the clicked point on the curve), never part of
+       the shared centered .modal-dialog system every other modal in
+       the app uses. Converted to a real .modal-dialog: dropped the
+       point-anchored positioning entirely (openPointEditor() in
+       timeline.js now just calls the shared window.openModal() instead
+       of setting style.left/top) and added the same header+close-
+       button markup convention as every other modal, so it inherits
+       centering AND "fit entirely in screen regardless of orientation"
+       for free from .modal-dialog's existing top:50%/left:50%/
+       transform:translate(-50%,-50%) + max-width:min(92vw,520px) +
+       max-height:85vh + overflow-y:auto rules, instead of needing its
+       own bespoke positioning math that had no viewport-edge awareness
+       at all (nothing stopped the old left/top from placing it
+       partially off-screen on a narrow/short viewport — the only
+       clamping was `Math.min(window.innerWidth - 220, ...)` on the
+       LEFT edge; nothing clamped the right, top, or bottom edges, and
+       nothing accounted for ORIENTATION at all). -->
+  <div id="pointEditor" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Edit point</strong><button class="modal-close" id="peClose">✕</button></div>
+    <div class="track-edit-controls">
+      <label>Time (s) <input id="peTime" type="number" step="0.01" /></label>
+      <label>Value <input id="peValue" type="number" step="0.1" /></label>
+      <label>Interp (to next)
+        <select id="peInterp">
+          <option value="linear">linear</option>
+          <option value="ease">ease</option>
+          <option value="step">step</option>
+        </select>
+      </label>
+      <button id="peApply">Apply</button>
+      <button id="peDelete">Delete point</button>
+    </div>
   </div>
 
   <script src="js/api.js"></script>

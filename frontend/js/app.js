@@ -976,13 +976,11 @@
       case 'Escape':
         e.preventDefault();
         Timeline.clearSelection();
-        // Also close the point-editor popover if it's open, so Escape
-        // has one consistent "back out of whatever I'm doing" meaning
-        // (matches the existing peClose button's behavior).
-        { const pop = el('pointEditor'); if (pop && pop.style.display !== 'none') pop.style.display = 'none'; }
-        // Same "back out" meaning extends to the floating modals — if
-        // one of Project/MIDI setup/Service run is open, Escape closes
-        // it too (alongside whatever else it was already doing above).
+        // "Back out of whatever I'm doing" — closes any open floating
+        // modal (Project/MIDI/Service/track-edit/clip-info/the
+        // automation-point editor, which used to need its own special-
+        // cased line here before it joined MODAL_IDS as a real
+        // .modal-dialog — see index.html's #pointEditor comment).
         closeAllModals();
         break;
       case '?':
@@ -995,9 +993,16 @@
   }
 
   function toggleShortcutsPopover() {
-    const pop = el('shortcutsPopover');
-    const show = pop.style.display === 'none';
-    pop.style.display = show ? 'block' : 'none';
+    // Shares the same window.openModal()/closeAllModals() machinery
+    // every other modal uses (see MODAL_IDS above, which
+    // #shortcutsPopover joined so it gets centering + viewport-fit +
+    // orientation-safety for free — see index.html's #shortcutsPopover
+    // comment for the overflow bug this fixed). Toggle semantics (press
+    // '?' again to close, not just to open) are preserved by checking
+    // current visibility before deciding which shared function to call.
+    const isOpen = el('shortcutsPopover').style.display !== 'none';
+    if (isOpen) closeAllModals();
+    else openModal('shortcutsPopover');
   }
 
   // ---- Floating modals (Project / MIDI setup / Service run) ----
@@ -1012,7 +1017,7 @@
   // existing handleKeydown Escape case below, alongside its existing
   // clear-selection/close-point-editor behavior — Escape now has ONE
   // consistent "back out of whatever's open" meaning across the app).
-  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal', 'clipInfoModal', 'mobileMenuModal'];
+  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal', 'clipInfoModal', 'mobileMenuModal', 'pointEditor', 'shortcutsPopover'];
   function openModal(id) {
     closeAllModals();
     el('modalBackdrop').style.display = 'block';
@@ -1481,7 +1486,6 @@
 
     document.addEventListener('keydown', handleKeydown);
     el('btnShortcuts').addEventListener('click', toggleShortcutsPopover);
-    el('shortcutsPopoverClose').addEventListener('click', () => { el('shortcutsPopover').style.display = 'none'; });
     el('btnSelectAllPoints').addEventListener('click', () => Timeline.selectAll());
     el('btnClearSelection').addEventListener('click', () => Timeline.clearSelection());
     el('btnDeleteSelected').addEventListener('click', deleteSelectedPoints);
