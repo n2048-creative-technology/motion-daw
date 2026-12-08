@@ -321,48 +321,6 @@ const Timeline = (() => {
   const rulerCanvas = () => document.getElementById('rulerCanvas');
   const realScrollEl = () => container().parentElement; // #timelineScroll
 
-  // "Could the timeline itself be the scrollbar?" — module-level (not
-  // inside init()) so render() can call it directly: positions/sizes
-  // the ruler-overlay scroll thumb (#rulerScrollThumb) to represent the
-  // current viewport as a fraction of the full scrollable content,
-  // exactly like a native scrollbar thumb. Called from render() (content
-  // width can change) AND wired to #timelineScroll's 'scroll' event in
-  // init() (position changes from pan-drag/native-scroll/keyboard/etc.)
-  // so the thumb never drifts out of sync with the real scroll state
-  // regardless of how that state changed.
-  function syncRulerScrollThumb() {
-    const thumb = document.getElementById('rulerScrollThumb');
-    const track = document.getElementById('rulerScrollThumbTrack');
-    if (!thumb || !track) return;
-    const scrollEl = realScrollEl();
-    const viewportW = scrollEl.clientWidth - TRACK_HEAD_WIDTH;
-    const contentW = scrollEl.scrollWidth - TRACK_HEAD_WIDTH;
-    track.style.width = Math.max(0, viewportW) + 'px';
-    if (contentW <= viewportW || contentW <= 0) {
-      // Nothing to scroll — thumb fills the whole track, matching a
-      // native scrollbar's behavior when content already fits. Crucially
-      // ALSO disables its own pointer-events in this case: a full-width
-      // thumb sitting on TOP of the ruler would otherwise silently
-      // swallow every ordinary ruler interaction (click-to-seek,
-      // drag-to-punch-select, Alt+drag-to-zoom) whenever the project
-      // simply fits the viewport — a real bug caught via a failed live
-      // click-through test, not a hypothetical. There's nothing useful
-      // to drag when there's no scroll range anyway, so removing
-      // interactivity here costs nothing.
-      thumb.style.left = '0px';
-      thumb.style.width = Math.max(0, viewportW) + 'px';
-      thumb.style.pointerEvents = 'none';
-      return;
-    }
-    thumb.style.pointerEvents = 'auto';
-    const thumbWidth = Math.max(20, viewportW * (viewportW / contentW));
-    const maxScrollLeft = contentW - viewportW;
-    const maxThumbLeft = viewportW - thumbWidth;
-    const scrollFraction = scrollEl.scrollLeft / maxScrollLeft;
-    thumb.style.width = thumbWidth + 'px';
-    thumb.style.left = (scrollFraction * maxThumbLeft) + 'px';
-  }
-
   function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb, viewStateChangeCb }) {
     onChange = changeCb;
     onSeek = seekCb;
@@ -385,66 +343,18 @@ const Timeline = (() => {
     const fitBtn = document.getElementById('btnFitAll');
     if (fitBtn) fitBtn.addEventListener('click', fitAll);
 
-    // ---- "Could the timeline itself be the scrollbar?" ----
-    // Replaces the earlier separate #timelineHScrollbar strip: the
-    // horizontal scroll thumb is overlaid DIRECTLY on the ruler
-    // (#rulerScrollThumbTrack/#rulerScrollThumb in index.html/style.css,
-    // sizing logic in the module-level syncRulerScrollThumb() above —
-    // shared with render()) instead of a dedicated blank strip taking
-    // up its own row. This block wires the live 'scroll' listener plus
-    // the thumb's own drag-to-scroll gesture (mouse + touch).
-    realScrollEl().addEventListener('scroll', () => { syncRulerScrollThumb(); notifyViewStateChange(); });
-
-    // Dragging the thumb itself scrolls #timelineScroll — the reverse
-    // direction of the sync above (that one reacts to scroll changes;
-    // this one CAUSES them). Mouse + touch, module-level drag state
-    // (`thumbDrag`) read by ONE set of window-level listeners
-    // registered here in init() — same discipline as every other drag
-    // gesture in this file (clip-drag, point-drag, pan-drag), avoiding
-    // the listener-leak mistake caught earlier in this project's work.
-    let thumbDrag = null; // {startClientX, startScrollLeft, viewportW, contentW}
-    const thumbEl = document.getElementById('rulerScrollThumb');
-    if (thumbEl) {
-      function startThumbDrag(clientX) {
-        const scrollEl = realScrollEl();
-        thumbDrag = {
-          startClientX: clientX,
-          startScrollLeft: scrollEl.scrollLeft,
-          viewportW: scrollEl.clientWidth - TRACK_HEAD_WIDTH,
-          contentW: scrollEl.scrollWidth - TRACK_HEAD_WIDTH,
-        };
-      }
-      function moveThumbDrag(clientX) {
-        if (!thumbDrag) return;
-        const { startClientX, startScrollLeft, viewportW, contentW } = thumbDrag;
-        if (contentW <= viewportW) return; // nothing to scroll
-        const thumbWidth = Math.max(20, viewportW * (viewportW / contentW));
-        const maxThumbLeft = viewportW - thumbWidth;
-        const maxScrollLeft = contentW - viewportW;
-        // Moving the mouse by deltaPx moves the thumb by deltaPx, which
-        // in turn represents deltaPx/maxThumbLeft of the full scroll
-        // range — converts 1:1 pixel drag of the (shorter) thumb into
-        // the (longer) actual content's scroll distance.
-        const deltaPx = clientX - startClientX;
-        const deltaScroll = maxThumbLeft > 0 ? (deltaPx / maxThumbLeft) * maxScrollLeft : 0;
-        realScrollEl().scrollLeft = Math.max(0, Math.min(maxScrollLeft, startScrollLeft + deltaScroll));
-      }
-      thumbEl.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        startThumbDrag(e.clientX);
-      });
-      thumbEl.addEventListener('touchstart', (e) => {
-        if (e.touches.length !== 1) return;
-        startThumbDrag(e.touches[0].clientX);
-      }, { passive: true });
-      window.addEventListener('mousemove', (e) => moveThumbDrag(e.clientX));
-      window.addEventListener('mouseup', () => { thumbDrag = null; });
-      window.addEventListener('touchmove', (e) => {
-        if (!thumbDrag || e.touches.length !== 1) return;
-        moveThumbDrag(e.touches[0].clientX);
-      }, { passive: true });
-      window.addEventListener('touchend', () => { thumbDrag = null; });
-    }
+    // The hand-rolled ruler-overlay scroll thumb that used to live here
+    // (drag-to-scroll gesture + its render()-driven sizing/positioning)
+    // was REMOVED — see "propose a more intuitive and easier way to
+    // scroll and zoom on the time dimension": wheel/trackpad pan+zoom
+    // and touch pinch-to-zoom (below) replace it for everyday use, and
+    // the native browser scrollbar on #timelineScroll remains as the
+    // visual indicator + fallback drag target. Still keeping a plain
+    // 'scroll' listener here (not removed) so notifyViewStateChange()
+    // keeps firing on every scroll regardless of what caused it (wheel,
+    // native scrollbar drag, keyboard, pan-drag below) — view-state
+    // persistence has nothing to do with the thumb and still needs this.
+    realScrollEl().addEventListener('scroll', () => notifyViewStateChange());
 
     // ---- Drag-to-pan the timeline horizontally (mouse AND touch) ----
     // Direct response to "I want to be able to grab and move the timeline
@@ -470,23 +380,164 @@ const Timeline = (() => {
     // correct" bar the rest of this touch work has held to) so the
     // visible time window tracks the drag 1:1.
     const scrollEl = () => container().parentElement; // #timelineScroll
-    let panDrag = null; // {startScrollLeft, startX}
+    let panDrag = null; // {startScrollLeft, startX, startDist}
     function twoFingerMidX(touches) {
       return (touches[0].clientX + touches[1].clientX) / 2;
+    }
+    function twoFingerDist(touches) {
+      return Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
     }
     scrollEl().addEventListener('touchstart', (e) => {
       if (e.touches.length !== 2) { panDrag = null; return; }
       e.preventDefault();
-      panDrag = { startScrollLeft: scrollEl().scrollLeft, startX: twoFingerMidX(e.touches) };
+      panDrag = {
+        startScrollLeft: scrollEl().scrollLeft,
+        startX: twoFingerMidX(e.touches),
+        startDist: twoFingerDist(e.touches),
+      };
     }, { passive: false });
     scrollEl().addEventListener('touchmove', (e) => {
       if (!panDrag || e.touches.length !== 2) return;
       e.preventDefault();
-      scrollEl().scrollLeft = panDrag.startScrollLeft - (twoFingerMidX(e.touches) - panDrag.startX);
+      // Pinch vs. pan disambiguation: a real pinch changes the distance
+      // between the two touches substantially; a real pan keeps that
+      // distance roughly constant while the midpoint moves. Both can
+      // drift a little during any real two-finger gesture, so this
+      // isn't an either/or branch -- BOTH are applied every move event,
+      // in proportion to how much each actually changed. In practice
+      // that means a "pure" pinch (midpoint barely moves) zooms with
+      // negligible panning, and a "pure" pan (distance barely changes)
+      // pans with negligible zooming -- exactly the blended behavior
+      // every touch-zoom UI (Maps, Photos, Figma on iPad) has, rather
+      // than forcing the user to hold perfectly still on one axis.
+      const midX = twoFingerMidX(e.touches);
+      const dist = twoFingerDist(e.touches);
+      if (panDrag.startDist > 10) {
+        const factor = dist / panDrag.startDist;
+        if (Math.abs(factor - 1) > 0.01) {
+          zoomAnchored(factor, midX);
+          // zoomAnchored() already adjusted scrollLeft for the zoom
+          // itself. The pan line right below computes an ABSOLUTE
+          // scrollLeft from the gesture's ORIGINAL start* baseline
+          // (not an incremental per-event delta) -- re-baseline
+          // startScrollLeft AND startX (and startDist) to the
+          // POST-zoom state so that formula's "displacement since
+          // gesture start" resets to zero for this event instead of
+          // discarding what zoomAnchored() just did.
+          panDrag.startScrollLeft = scrollEl().scrollLeft;
+          panDrag.startX = midX;
+          panDrag.startDist = dist;
+        }
+      }
+      scrollEl().scrollLeft = panDrag.startScrollLeft - (midX - panDrag.startX);
     }, { passive: false });
     function endPanDrag() { panDrag = null; }
     scrollEl().addEventListener('touchend', endPanDrag);
     scrollEl().addEventListener('touchcancel', endPanDrag);
+
+    // ---- Wheel/trackpad pan + anchored zoom, and touch pinch-to-zoom ----
+    // "Propose a more intuitive and easier way to scroll and zoom on the
+    // time dimension ... takes best approach on laptop, pc, ipad or
+    // mobile." The gap this closes: there was previously NO mouse-wheel
+    // or trackpad gesture on the timeline at all (scroll did nothing
+    // timeline-specific), so every zoom/pan action required reaching for
+    // a slider or the fiddly ruler-overlay scroll thumb. This adds the
+    // gesture vocabulary every pro tool (DAWs, Figma, Maps, PDF viewers)
+    // already uses on the same axis:
+    //   - Plain wheel/trackpad scroll -> PAN horizontally (vertical
+    //     deltaY is remapped to horizontal scroll -- a plain two-finger
+    //     swipe or mouse-wheel tick over the timeline has no other
+    //     meaning here, so there's no gesture collision to worry about).
+    //   - Ctrl/Cmd+scroll (how browsers report trackpad PINCH -- a
+    //     pinch gesture is delivered to `wheel` listeners as a
+    //     ctrlKey-flagged event by every major browser, not as a
+    //     separate gesture API) -> ZOOM, anchored at the cursor position
+    //     so the point under the cursor stays visually fixed instead of
+    //     the view recentering out from under you. This anchored-zoom
+    //     math is the single biggest "feel" difference from the zoom
+    //     slider, which always zooms from a fixed edge.
+    //   - Touch pinch (two-finger spread/pinch, DISTINCT from the
+    //     existing two-finger PAN drag above by motion: pinch changes
+    //     the distance between the two touches, pan keeps it roughly
+    //     constant) -> same anchored zoom, anchored at the pinch
+    //     midpoint. Implemented as an extension of the SAME touchstart/
+    //     touchmove/touchend handlers already tracking panDrag, not a
+    //     parallel set of listeners, so there's exactly one source of
+    //     truth for "what are these two fingers currently doing."
+    //
+    // The zoom slider (#zoomRange) stays as a coarse/absolute control
+    // (and is kept in sync with pxPerSec after every wheel/pinch zoom,
+    // via syncZoomRangeInput() below) -- this is additive, not a
+    // replacement for it or for Fit all / Zoom selected / Alt+drag
+    // zoom-to-range, which remain exactly as they were.
+    function syncZoomRangeInput() {
+      const input = document.getElementById('zoomRange');
+      if (input) input.value = String(Math.round(pxPerSec));
+    }
+    // Zooms by `factor` (>1 = zoom in, <1 = zoom out) with the point
+    // currently under `anchorClientX` (viewport coordinate) held fixed
+    // on screen -- the actual anchored-zoom math: convert the anchor's
+    // CURRENT on-screen position to a time, change pxPerSec, then solve
+    // for the scrollLeft that puts that same time back at that same
+    // on-screen position. Anchored against rulerCanvas()'s own
+    // bounding rect, NOT container()'s (tracksContainer) -- xToTime/
+    // timeToX are defined relative to x=0 at the RULER's own left edge,
+    // which sits TRACK_HEAD_WIDTH (180px) to the right of
+    // tracksContainer's left edge (every track-head column lives
+    // between them) -- using container()'s rect here would silently
+    // anchor 180px off, caught via a direct before/after "what time is
+    // actually under the cursor" measurement that showed real drift
+    // before this was corrected to rulerCanvas().
+    function zoomAnchored(factor, anchorClientX) {
+      const se = scrollEl();
+      const rect = rulerCanvas().getBoundingClientRect();
+      // anchorX here is simply (anchorClientX - rect.left): since
+      // getBoundingClientRect() already nets out the CURRENT scroll
+      // position, this equals timeToX(anchorTime) at the CURRENT
+      // pxPerSec directly (the scrollLeft terms cancel algebraically --
+      // verified by working through the viewport-position equation by
+      // hand, not just asserted). No scrollLeft term needed here.
+      const anchorX = anchorClientX - rect.left;
+      const anchorTime = xToTime(anchorX);
+      const oldScrollLeft = se.scrollLeft; // MUST capture before render() changes pxPerSec below
+      const newPxPerSec = Math.max(PX_PER_SEC_MIN, Math.min(PX_PER_SEC_MAX, pxPerSec * factor));
+      if (newPxPerSec === pxPerSec) return; // already at min/max -- nothing to do, avoid a pointless render
+      pxPerSec = newPxPerSec;
+      render();
+      // scrollLeft_new = scrollLeft_old + (newAnchorX - anchorX) -- see
+      // the derivation in this function's own header comment. The
+      // `+ oldScrollLeft` term is NOT optional: without it this always
+      // computes the delta relative to scrollLeft=0 instead of the
+      // actual current scroll position, silently resetting most of the
+      // way back toward the timeline's start on every zoom. Caught via
+      // a direct before/after "what time is actually under the cursor"
+      // measurement showing drift of ~scrollLeft_old/newPxPerSec
+      // seconds -- exactly consistent with this missing term, not a
+      // coincidence.
+      const newAnchorX = timeToX(anchorTime);
+      se.scrollLeft = Math.max(0, oldScrollLeft + (newAnchorX - anchorX));
+      syncZoomRangeInput();
+      notifyViewStateChange();
+    }
+    scrollEl().addEventListener('wheel', (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        // Trackpad pinch (reported as ctrlKey) or an explicit Cmd/Ctrl+
+        // scroll zoom gesture. deltaY sign matches native browser-zoom
+        // convention (negative = zoom in) and this exponential curve
+        // gives a smooth, speed-proportional feel across a wide range
+        // of trackpad event granularities instead of jumpy fixed steps.
+        e.preventDefault();
+        const factor = Math.exp(-e.deltaY * 0.01);
+        zoomAnchored(factor, e.clientX);
+      } else {
+        // Plain scroll/swipe -> pan. deltaX (present on real horizontal
+        // trackpad swipes) is honored too, added to deltaY, so a
+        // horizontal-only swipe pans correctly instead of doing nothing
+        // just because deltaY happened to be ~0 for that gesture.
+        e.preventDefault();
+        scrollEl().scrollLeft += e.deltaX + e.deltaY;
+      }
+    }, { passive: false });
     // Middle-mouse-button drag — button index 1. mousedown fires on
     // whatever element is directly under the cursor (could be a canvas),
     // so this is registered on #timelineScroll to catch it regardless,
@@ -976,7 +1027,6 @@ const Timeline = (() => {
       requestAnimationFrame(() => {
         scrollEl.scrollLeft = state.scrollLeft || 0;
         scrollEl.scrollTop = state.scrollTop || 0;
-        syncRulerScrollThumb();
       });
     }
   }
@@ -1059,7 +1109,6 @@ const Timeline = (() => {
 
     drawRuler();
     updatePunchOverlay();
-    syncRulerScrollThumb();
   }
 
   function drawRuler() {

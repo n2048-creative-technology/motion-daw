@@ -224,69 +224,14 @@ button.danger:hover { background: #712828; }
    this margin in sync with .track-head's width below if that ever changes. */
 #rulerCanvas { position: sticky; top: 0; z-index: 5; background: var(--bg2); border-bottom: 1px solid var(--border); display: block; margin-left: 180px; touch-action: none; }
 
-/* "Could the timeline itself be the scrollbar?" — the horizontal scroll
-   thumb is overlaid DIRECTLY on the ruler instead of a separate strip
-   (previous pass's #timelineHScrollbar, now removed). This track is
-   sticky on BOTH top:0 AND left:180px (unlike #rulerCanvas above, which
-   is sticky top-ONLY and keeps scrolling horizontally WITH the ruler
-   content underneath it) — pinning it to a fixed spot in the viewport
-   on both axes is exactly how a real scrollbar track behaves. The
-   negative margin-top (-28px, matching its own/the ruler's height) is
-   what pulls this element back UP to overlap #rulerCanvas's box instead
-   of rendering as a second row below it: two sticky siblings in normal
-   block flow otherwise just stack one after another — sticky alone does
-   NOT create overlap. (An earlier attempt wrapped both in one shared
-   sticky parent with absolute children instead; that broke horizontal
-   stickiness because the wrapper itself only had `top`, not `left`, so
-   it scrolled away sideways — caught via a real getBoundingClientRect()
-   measurement before being fixed to this simpler sibling+negative-margin
-   approach.) Width is set from JS to the viewport's own visible width
-   (see timeline.js's syncRulerScrollThumb()), NOT the full scrollable
-   content width — a scrollbar track spans the viewport, only the thumb
-   inside it represents how much of the total content that viewport
-   covers. pointer-events:none on the track itself (only the thumb is
-   interactive) so clicking/dragging the ruler anywhere OUTSIDE the
-   thumb still reaches the ruler's own click-to-seek / drag-to-punch-
-   select handlers underneath, unaffected by this overlay. z-index one
-   above the ruler's own 5. */
-#rulerScrollThumbTrack {
-  position: sticky;
-  top: 0;
-  left: 180px;
-  z-index: 6;
-  height: 28px;
-  margin-top: -28px;
-  pointer-events: none;
-}
-/* The thumb itself DOES need pointer-events (re-enabled here, since the
-   track above disables them) — sized/positioned entirely from JS (see
-   timeline.js's syncRulerScrollThumb(), called on every render() and on
-   every #timelineScroll 'scroll' event) to represent the current
-   viewport's width/position relative to the full scrollable content.
-   BUG FIX: originally spanned the ruler's FULL height (28px), which
-   meant the thumb sat on top of and completely blocked click-to-seek,
-   drag-to-punch-select, and Alt+drag-to-zoom everywhere its own width
-   covered — a real reported bug ("the scrollbar and timeline
-   combination makes it impossible to select times for punch or set
-   the playhead over the grabbable scrollbar"), not hypothetical.
-   Shrunk to a thin 6px strip pinned to the BOTTOM of the ruler (like a
-   real OS scrollbar sitting at the edge of its track, not covering the
-   whole thing) so the rest of the ruler's height stays fully free for
-   every existing gesture; only deliberately grabbing that thin bottom
-   strip scrolls. */
-#rulerScrollThumb {
-  position: absolute;
-  bottom: 1px;
-  height: 6px;
-  background: rgba(255,255,255,0.3);
-  border: 1px solid rgba(255,255,255,0.45);
-  border-radius: 3px;
-  cursor: grab;
-  pointer-events: auto;
-  min-width: 20px;
-}
-#rulerScrollThumb:hover { background: rgba(255,255,255,0.26); }
-#rulerScrollThumb:active { cursor: grabbing; background: rgba(255,255,255,0.32); }
+/* The hand-rolled #rulerScrollThumbTrack/#rulerScrollThumb overlay that
+   used to live here was REMOVED: "propose a more intuitive and easier
+   way to scroll and zoom on the time dimension" replaced manual
+   thumb-dragging with wheel/trackpad pan+zoom and touch pinch-to-zoom
+   (see timeline.js's "Wheel/trackpad pan + anchored zoom" block) for
+   everyday use. The native browser scrollbar on #timelineScroll
+   (overflow:auto, unstyled, OS-default appearance) remains as both the
+   visual scroll-position indicator and a still-draggable fallback. */
 
 /* Containing block for the single full-height punch-selection overlay
    (see timeline.js's updatePunchOverlay()) — absolutely positioned

@@ -304,34 +304,18 @@
         <button id="btnDeleteSelected" title="Delete every currently-selected point (Delete/Backspace)" disabled>Delete selected</button>
         <button id="btnTouchMultiSelect" title="Touch-only multi-select: while ON, tapping a point ADDS it to the current selection instead of replacing it (the touch equivalent of holding Shift/Ctrl while clicking)">Multi-select</button>
       </div>
-      <!-- "Could the timeline itself be the scrollbar?" — replaces the
-           separate #timelineHScrollbar strip from the previous pass:
-           instead of a dedicated blank strip, the scroll thumb is now
-           overlaid DIRECTLY on the ruler (#rulerScrollThumbTrack/
-           #rulerScrollThumb below), saving the vertical space that
-           strip used and making the ruler itself double as the
-           scrollbar. See timeline.js's drawRuler()/syncRulerScrollThumb()
-           for the sizing math and init() for the drag wiring. -->
+      <!-- The ruler-overlay scroll thumb from an earlier pass has been
+           REMOVED: "propose a more intuitive and easier way to scroll
+           and zoom on the time dimension" replaced it with wheel/
+           trackpad pan+zoom and touch pinch-to-zoom (see timeline.js's
+           "Wheel/trackpad pan + anchored zoom" block), which make a
+           manually-dragged thumb unnecessary for day-to-day use. The
+           native browser scrollbar on #timelineScroll (overflow:auto)
+           remains as both the visual scroll-position indicator and a
+           still-draggable fallback -- nothing was removed without a
+           replacement, this just stopped needing a hand-rolled one. -->
       <div id="timelineScroll">
-        <canvas id="rulerCanvas" height="28" title="Click to seek · Drag to select a punch range · Alt+drag to zoom into a timeframe"></canvas>
-        <!-- "Could the timeline itself be the scrollbar?" — the scroll
-             thumb is overlaid DIRECTLY on the ruler. #rulerScrollThumbTrack
-             is sticky on BOTH top AND left (unlike #rulerCanvas, which is
-             sticky top-only so it keeps scrolling horizontally WITH the
-             ruler content) so it stays pinned at a fixed spot in the
-             VIEWPORT regardless of scroll in either direction — exactly
-             what a real scrollbar track does. margin-top:-28px (its own
-             height) pulls it back up to overlap #rulerCanvas's box
-             instead of rendering as a second row below it (two sticky
-             siblings otherwise just stack in normal block flow — this
-             negative margin is what actually achieves the overlay; see
-             style.css's own comment on this element for the full
-             reasoning, including the first, wrong, nested-wrapper
-             attempt that was caught by a real layout measurement before
-             being fixed). -->
-        <div id="rulerScrollThumbTrack" title="Drag to scroll the timeline horizontally">
-          <div id="rulerScrollThumb"></div>
-        </div>
+        <canvas id="rulerCanvas" height="28" title="Click to seek · Drag to select a punch range · Alt+drag to zoom into a timeframe · Scroll/swipe to pan · Ctrl/Cmd+scroll or pinch to zoom"></canvas>
         <div id="tracksContainer"></div>
         <div id="punchOverlayFull" class="punch-overlay-full" style="display:none"></div>
       </div>

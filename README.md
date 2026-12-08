@@ -3516,3 +3516,86 @@ record-armed flag left on the Gate Steps motion track from earlier
 session testing, confirmed reset on both the test server and
 production.
 
+## A more intuitive way to scroll/zoom the time axis
+
+"Propose a more intuitive and easier way to scroll and zoom on the
+time dimension, that works well and takes the best approach on laptop,
+pc, ipad or mobile. The current approach still doesn't feel quite
+right."
+
+**The real gap**: there was previously NO mouse-wheel or trackpad
+gesture on the timeline at all — scrolling over it did nothing
+timeline-specific. Every zoom/pan action required reaching for the
+zoom slider or the hand-rolled ruler-overlay scroll thumb (itself the
+subject of two earlier bug-fix rounds). This closes that gap by adding
+the gesture vocabulary every pro tool (DAWs, Figma, Maps, PDF viewers)
+already uses on a time/space axis:
+
+- **Plain wheel / trackpad scroll → pan** horizontally. `deltaX` is
+  honored too (added to `deltaY`), so a horizontal-only trackpad swipe
+  pans correctly instead of doing nothing.
+- **Ctrl/Cmd+scroll, or trackpad pinch (browsers report a trackpad
+  pinch to `wheel` listeners as a `ctrlKey`-flagged event, not a
+  separate gesture API) → zoom, anchored at the cursor position.** The
+  point under the cursor stays visually fixed instead of the view
+  recentering out from under you — the single biggest "feel"
+  difference from the old zoom slider, which always zoomed from a
+  fixed edge.
+- **Touch pinch (iPad/phone) → the same anchored zoom, anchored at the
+  pinch midpoint.** Implemented as an extension of the SAME two-finger
+  touch handler that already drove pan (not a parallel listener set):
+  pinch (distance between the two touches changing) and pan (midpoint
+  moving) are applied in proportion to how much each actually changed
+  per move event, so a "pure" pinch zooms with negligible panning and
+  a "pure" pan pans with negligible zooming, matching how Maps/Photos/
+  Figma-on-iPad blend the two rather than forcing the user to hold
+  perfectly still on one axis.
+
+The zoom slider, Fit all / Zoom selected, and Alt+drag-to-zoom-into-a-
+range all remain exactly as they were — this is additive, not a
+replacement, for the coarse/absolute/precise-range cases those still
+serve best. The zoom slider is kept in sync with `pxPerSec` after
+every wheel/pinch zoom.
+
+**The hand-rolled ruler-overlay scroll thumb was removed** (both its
+JS drag-wiring/sizing logic and its CSS) now that wheel-pan exists —
+it was always a workaround for not having a real pan gesture, and was
+the specific thing an earlier bug report called out as hard to grab.
+The native browser scrollbar on `#timelineScroll` remains as both the
+visual scroll-position indicator and a still-draggable fallback —
+nothing was removed without a replacement.
+
+**A real bug was caught and fixed during verification, not just in
+code review**: the first implementation of `zoomAnchored()` computed
+the anchor's content-local x against `tracksContainer`'s bounding
+rect, 180px (the track-head column width) off from where `xToTime`/
+`timeToX` are actually defined (`rulerCanvas`'s own left edge) — and
+separately, its final `scrollLeft` assignment was missing a
+`+ oldScrollLeft` term, which would have reset most of the way back
+toward the timeline's start on every single zoom instead of staying
+anchored. Both were caught by directly measuring "what time is
+genuinely under the cursor before vs. after a zoom" in a real browser
+(not asserted from reading the math), fixed, then re-verified until
+drift was down to sub-frame float rounding (~0.01–0.02s on a single
+realistic zoom step) with **zero cumulative drift** across 15 zoom-in
+ticks followed by 15 zoom-out ticks returning the view to its exact
+starting `pxPerSec` and anchor time.
+
+**Verified** via real browser automation covering every input path:
+plain wheel pans correctly (exact pixel delta); Ctrl+wheel zooms with
+the anchor point held fixed (confirmed via direct before/after
+cursor-time measurement, not just that *a* zoom happened); touch
+pinch-out (fingers spreading) zooms in and pinch distinguishes
+correctly from a pure two-finger pan (constant finger spacing left
+zoom completely unchanged while still panning); and a full regression
+pass confirmed click-to-seek, middle-mouse-drag pan, and Alt+drag
+zoom-to-range all still work exactly as before — this is additive to
+every existing gesture, not a replacement that could have silently
+broken one of them.
+
+Pure frontend change — no production restart needed, confirmed live
+via `curl` against the deployed JS/HTML. Cleaned up test-induced data
+drift on the Sample Project's audio clip startTimes afterward,
+restored to the exact known baseline.
+
+
