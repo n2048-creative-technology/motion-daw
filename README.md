@@ -3699,3 +3699,47 @@ its own wider layout, hamburger stays hidden).
 Pure frontend change — no production restart needed, confirmed live
 via `curl` against the deployed files. No project data was touched
 this round (read-only verification).
+
+## Modals: centered + fit-on-screen on every viewport
+
+"All modals should be centered and fit entirely in screen. If modal
+contents is too big add scrolling to the modal."
+
+Centering and vertical scroll-when-overflowing were already correct
+(`.modal-dialog`'s `top:50%/left:50%/translate(-50%,-50%)` centers on
+both axes; `overflow-y:auto` + `max-height:85vh` already let a tall
+modal scroll internally — confirmed still working before touching
+anything). The real gap was horizontal: three modal-content wrappers
+(`.track-edit-controls`, `#teMotionExtra`, `.clip-info-controls`) had
+fixed `min-width` values (240/320/260px) that FORCED that width even
+when the modal's own cap (`min(92vw, 520px)`) was narrower than that
+on a small phone — a genuine horizontal scrollbar on a 320px-wide
+screen, caught via a direct `getBoundingClientRect()` measurement
+(`modalScrollWidth > modalClientWidth`) and a screenshot, not just
+reading the CSS. The automation-track modal (the one with the most
+content, from the earlier "move everything into the modal" round) hit
+this hardest.
+
+Fixed by switching each to `min-width: min(Npx, 100%)` — same
+comfortable minimum width on any screen roomy enough to give it, but
+shrinks gracefully instead of overflowing on ones that aren't. Also
+added `overflow-x: hidden` to `.modal-dialog` itself as a backstop, so
+even a future stray wide element inside some modal clips rather than
+spilling past the screen edge or introducing a visible horizontal
+scrollbar.
+
+**Verified** via real device-metric emulation at 320px (the narrowest
+realistic phone width) across all 5 real modals (Project, MIDI,
+Service, the automation-track edit modal, and the real clip-info
+modal opened via an actual double-click on a real clip — not just
+`openModal()` called on empty state): confirmed zero horizontal
+overflow on every one (`scrollWidth === clientWidth`), confirmed each
+stays mathematically centered (`rect.left + rect.right` divided by 2
+equals the viewport's own center), and confirmed vertical internal
+scrolling still genuinely works via a live screenshot showing a
+visible scrollbar on the track-edit modal's tall content.
+
+Pure frontend change (CSS only) — no production restart needed,
+confirmed live via `curl` against the deployed stylesheet. Cleaned up
+test-induced clip-position drift on Speaker B/C from this round's
+drag-handle interaction testing, restored to the known baseline.

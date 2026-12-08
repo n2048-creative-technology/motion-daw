@@ -148,9 +148,29 @@ select, input {
   border-radius: 8px;
   padding: 14px;
   box-shadow: 0 8px 30px rgba(0,0,0,0.6);
+  /* "All modals should be centered and fit entirely in screen."
+     top:50%/left:50%/translate(-50%,-50%) above already centers every
+     modal on BOTH axes (not just horizontally) regardless of content
+     size -- this was already correct. What wasn't: on a narrow phone
+     this max-width (min(92vw, 520px)) could end up SMALLER than a
+     fixed min-width some modal's inner content wrapper demanded (see
+     #teMotionExtra's own comment below for the specific bug this
+     caused -- a real horizontal scrollbar on a 320px-wide screen,
+     caught via direct getBoundingClientRect() measurement + a
+     screenshot, not just reasoning about the CSS). overflow-x:hidden
+     here is belt-and-suspenders: even if some future inner element
+     reintroduces a stray min-width wider than the viewport, the modal
+     itself will clip rather than visibly scroll sideways or spill
+     past the screen edge. overflow-y stays auto (unchanged) -- "if
+     modal contents is too big add scrolling to the modal" is exactly
+     what this already does for the vertical axis, confirmed working
+     via a live test before this round's work (a tall track-edit modal
+     on a short landscape phone genuinely scrolled internally); the
+     real gap was horizontal, not vertical. */
   max-width: min(92vw, 520px);
   max-height: 85vh;
   overflow-y: auto; /* a modal's OWN content can scroll internally if it's ever taller than the viewport — the page behind it never does */
+  overflow-x: hidden;
 }
 .modal-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
 .modal-dialog .project-controls, .modal-dialog .hw-controls, .modal-dialog .playback-service-panel {
@@ -161,7 +181,15 @@ select, input {
    sections were) — much more comfortable to tap on a narrow screen than
    a cramped horizontal row of dropdowns/buttons. */
 .modal-dialog .project-controls > *, .modal-dialog .hw-controls > *, .modal-dialog .playback-service-panel > * { width: 100%; }
-.modal-dialog .track-edit-controls { display: flex; flex-direction: column; gap: 10px; min-width: 240px; }
+/* min(Npx, 100%) instead of a bare min-width:Npx below: a bare
+   min-width FORCES the element to that width even when the modal
+   itself (capped at min(92vw, 520px) above) is narrower than that on
+   a small phone -- exactly the horizontal-overflow bug "all modals
+   should ... fit entirely in screen" called out. min(Npx, 100%) keeps
+   the SAME comfortable minimum width on any screen roomy enough to
+   give it, while gracefully shrinking to the modal's actual available
+   width instead of forcing it to overflow on ones that aren't. */
+.modal-dialog .track-edit-controls { display: flex; flex-direction: column; gap: 10px; min-width: min(240px, 100%); }
 .modal-dialog .track-edit-controls input[type="text"] { width: 100%; }
 .modal-dialog .track-edit-controls input[type="color"] { width: 100%; min-height: 36px; }
 /* "Everything except name and the rec enable" moved off a motion
@@ -169,8 +197,16 @@ select, input {
    renderMotionTrack + openTrackEditModal) — same column-stack gap as
    the rest of .track-edit-controls, widened slightly (320px vs 240px)
    since it holds more fields (min/max side-by-side, hw node/axis
-   side-by-side) that need room to not feel cramped. */
-#teMotionExtra { display: flex; flex-direction: column; gap: 10px; min-width: 320px; }
+   side-by-side) that need room to not feel cramped. min(320px, 100%),
+   same reasoning as .track-edit-controls above -- a bare
+   min-width:320px was the SPECIFIC rule that caused a confirmed
+   horizontal-scrollbar bug on a 320px phone (the modal itself ends up
+   narrower than 320px once its border+padding+the surrounding
+   .track-edit-controls padding are subtracted from min(92vw,520px) on
+   a screen that's EXACTLY 320px wide), caught via a real screenshot +
+   getBoundingClientRect() showing modalScrollWidth > modalClientWidth,
+   not a hypothetical. */
+#teMotionExtra { display: flex; flex-direction: column; gap: 10px; min-width: min(320px, 100%); }
 #teMotionExtra input[type="number"], #teMotionExtra select { width: 100%; }
 #teMotionExtra .reorder-btn { flex: none; width: 28px; }
 /* Clip info modal ("when double clicking or tapping on an audio clip, i
@@ -178,8 +214,9 @@ select, input {
    clip, and allows to set the start position, track, and an option to
    remove it, or duplicate it") — same column-stack layout convention
    as .track-edit-controls above, for visual consistency across every
-   modal in the app. */
-.modal-dialog .clip-info-controls { display: flex; flex-direction: column; gap: 10px; min-width: 260px; }
+   modal in the app. min(260px, 100%), same overflow-safety reasoning
+   as the two rules above. */
+.modal-dialog .clip-info-controls { display: flex; flex-direction: column; gap: 10px; min-width: min(260px, 100%); }
 .modal-dialog .clip-info-controls input[type="number"] { width: 100%; }
 .modal-dialog .clip-info-controls select { width: 100%; }
 .clip-info-filename { font-weight: 600; word-break: break-all; }
