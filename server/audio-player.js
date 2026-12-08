@@ -169,14 +169,22 @@ class AudioPlayer {
       }
       const delayed = clipsOnThisChannel.map((m) => {
         const label = `d${m.inputIndex}`;
-        filterParts.push(`[${m.inputIndex}:a]aformat=channel_layouts=mono,adelay=${Math.round(m.startTime * 1000)}:all=1[${label}]`);
+        // Every clip -> mono at the render rate, so amerge below always
+        // sees matching formats whatever each source file's rate is.
+        filterParts.push(`[${m.inputIndex}:a]aresample=${RENDER_SAMPLE_RATE},aformat=sample_rates=${RENDER_SAMPLE_RATE}:channel_layouts=mono,adelay=${Math.round(m.startTime * 1000)}:all=1[${label}]`);
         return `[${label}]`;
       });
       const chLabel = `ch${ch}`;
+      // apad to the full project length: amerge STOPS AT ITS SHORTEST
+      // INPUT, so without this the whole mix was cut off where the
+      // earliest-ending channel's audio ended, silencing any channel whose
+      // clips come later (reported: channel 2 never played when its clip
+      // started after channel 1's last clip had ended).
+      const pad = `apad=whole_dur=${durationSec}`;
       if (delayed.length === 1) {
-        filterParts.push(`${delayed[0]}acopy[${chLabel}]`);
+        filterParts.push(`${delayed[0]}${pad}[${chLabel}]`);
       } else {
-        filterParts.push(`${delayed.join('')}amix=inputs=${delayed.length}:duration=longest:normalize=0[${chLabel}]`);
+        filterParts.push(`${delayed.join('')}amix=inputs=${delayed.length}:duration=longest:normalize=0,${pad}[${chLabel}]`);
       }
       perChannelLabels.push(chLabel);
     }
