@@ -1,5 +1,10 @@
 # Servo Web DAW
 
+**[🎛 Try the live demo](https://n2048-creative-technology.github.io/motion-daw/demo/)**
+— static GitHub Pages build with placeholder audio + sample automation
+data, no server required. See "Live demo" below for exactly what does
+and doesn't work there.
+
 Browser-based, multitrack DAW-style GUI for choreographing servo motion
 automation synced to multichannel audio, driving real ESP32 "Master"
 hardware over the existing serial protocol, with MIDI-controller-driven
@@ -114,6 +119,44 @@ enough room:
   mono WAV buffers against one `AudioContext` so they play sample-locked.
   The backend never touches audio playback — only serves files and holds
   shared transport state.
+
+## Live demo
+
+**[n2048-creative-technology.github.io/motion-daw/demo/](https://n2048-creative-technology.github.io/motion-daw/demo/)**
+
+GitHub Pages only serves static files — no Node process, so no real
+backend, WebSocket server, or serial-port access. The `demo/` directory
+is a static snapshot of `frontend/` with one addition,
+`demo/js/demo-shim.js`, which intercepts every `/api/*` call the app
+makes and answers from an in-memory copy of a small baked-in sample
+project instead of a real server. It's loaded first, before `api.js`,
+so the rest of the frontend code is completely unmodified and has no
+idea it isn't talking to a real backend.
+
+**What genuinely works** in the demo, exactly as in the real app:
+timeline browsing/zoom/scroll, playing back the (placeholder) audio in
+sync with the motion curves, dragging/adding/editing/deleting
+automation points, dragging on-screen mixer faders, reordering tracks,
+opening every modal. These aren't mocked — they're the real frontend
+code running against the shim's in-memory project doc.
+
+**What's stubbed or disabled**, because it fundamentally needs a
+server: uploading new audio files ("New Project"/"+ Audio track" with
+a real file will show a clear in-app message instead of silently doing
+nothing), real MIDI-hardware binding (Learn MIDI still works via the
+browser's own Web MIDI API if you have a controller, but the binding
+only lives for this page load — there's no server to persist it to a
+project file), serial/hardware output, and the headless loop-playback
+service. Nothing fails silently — see the shim's own source for every
+case it covers.
+
+**Nothing you do in the demo is saved anywhere** — all edits live only
+in that tab's memory and vanish on reload, back to the same baked-in
+sample project every time.
+
+`demo/` is a plain copy of `frontend/`, not a symlink or build output —
+run `bash demo/build-demo.sh` after changing anything under `frontend/`
+to resync it (idempotent; review the diff before committing).
 
 ## Running it
 

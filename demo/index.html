@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<!-- Deliberately NOT adding user-scalable=no / maximum-scale=1 here:
+     it would fully disable pinch-zoom site-wide, which is an
+     accessibility regression (low-vision users rely on pinch-zoom to
+     read small text/UI) and isn't needed for the touch fixes in this
+     pass — double-tap-zoom is already suppressed per-element via
+     `touch-action: manipulation`/`none` in style.css, and pinch-zoom
+     is a DIFFERENT gesture from the drag/tap gestures those rules
+     target, so it was never actually in conflict with anything here.
+     See README "iPad / touch support" section for the full rationale. --> 
+<title>Servo Web DAW — Live Demo</title>
+<link rel="stylesheet" href="css/style.css" />
+<style>
+  /* Demo-only banner: this is a static GitHub Pages build with no
+     backend behind it (see js/demo-shim.js) -- a visible disclaimer so
+     nobody mistakes placeholder tones + baked-in sample data for a
+     real project, or expects "New Project"/audio upload/real MIDI
+     hardware/serial output to actually work. */
+  #demoBanner {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 250;
+    background: linear-gradient(90deg, var(--accent), var(--ok));
+    color: #0d0f12; font-size: 12px; font-weight: 600;
+    text-align: center; padding: 5px 10px;
+  }
+  #demoBanner a { color: #0d0f12; text-decoration: underline; }
+  body { padding-top: 26px; } /* room for the fixed banner above */
+</style>
+</head>
+<body>
+  <div id="demoBanner">
+    🎛 Live demo — placeholder audio + sample automation data, in-memory only (nothing saved, resets on reload). No real MIDI/serial hardware here.
+    <a href="https://github.com/n2048-creative-technology/motion-daw" target="_blank" rel="noopener">Run it for real →</a>
+  </div>
+  <!-- "When loading a project, it takes a while until everything is
+       shown, so add a loading... spinning logo, progress bar, or
+       whatever looks cool." Project load does real work before the
+       timeline/mixer are usable — fetching the project JSON, then
+       decoding+peak-computing every audio clip one at a time (see
+       app.js's loadAudioBuffers()) — with nothing on screen telling
+       the user it's in progress. A servo-themed animated dial (two
+       counter-rotating arcs, evoking a motor sweeping/searching) plus
+       a real byte-accurate progress bar for the audio-decode phase
+       (the genuinely slow, measurable part) and a short status line
+       naming what's currently happening. Pure overlay — position:fixed
+       on top of everything via z-index, toggled by app.js's
+       showLoadingOverlay()/hideLoadingOverlay() wrapping EVERY
+       loadProject() call site (initial auto-restore, the project
+       dropdown, New Project, and Import). -->
+  <div id="loadingOverlay" class="loading-overlay" style="display:none" aria-live="polite" aria-busy="true">
+    <div class="loading-dial" aria-hidden="true">
+      <div class="loading-dial-arc loading-dial-arc-1"></div>
+      <div class="loading-dial-arc loading-dial-arc-2"></div>
+      <div class="loading-dial-dot"></div>
+    </div>
+    <div id="loadingStatus" class="loading-status">Loading project…</div>
+    <div class="loading-progress-track">
+      <div id="loadingProgressBar" class="loading-progress-bar" style="width:0%"></div>
+    </div>
+  </div>
+
+  <header id="topbar">
+    <!-- Brand/title text removed per request — the topbar is tight on
+         space on narrow screens, and the app's identity doesn't need
+         restating on every load. -->
+
+    <!-- "On the mobile version of the gui, everything other than the
+         tracks and transport buttons should be hidden in a hamburger
+         menu." Only visible below the mobile breakpoint (see style.css
+         #btnHamburgerMenu rule) — opens #mobileMenuModal, into which
+         app.js's MobileMenu module physically MOVES (not clones) every
+         non-track/non-transport control group: this topbar's own
+         trigger buttons (#topbarTriggers below), the whole timeline
+         toolbar (#timelineToolbar), and every transport-bar control
+         that isn't a transport button or the time display
+         (#transportExtras below). Moving the REAL elements (not
+         duplicating them) means every existing event listener/id
+         lookup in app.js and timeline.js keeps working completely
+         unchanged — the controls are just relocated in the DOM, not
+         reimplemented. See app.js's MobileMenu for the move/restore
+         logic and the empty <template id="..."> placeholder markers
+         left behind at each group's original position, used to put
+         everything back in the right place if the viewport is ever
+         resized back above the breakpoint (e.g. rotating a tablet,
+         resizing a desktop browser window). -->
+    <button id="btnHamburgerMenu" title="Menu">☰</button>
+
+    <!-- Project / MIDI setup / Service-run are FLOATING MODALS, not inline
+         expanding sections — a compact trigger button here opens an
+         overlay (position:fixed, backdrop, centered) that sits ON TOP of
+         the page with zero layout impact; the timeline/mixer never move
+         or shrink when one is open, and closing it (✕, backdrop tap, or
+         Escape) restores exactly what was visible before. Each trigger
+         button keeps the glanceable status text next to it so connection/
+         load state is visible WITHOUT opening the modal at all — only the
+         secondary controls (dropdowns, Connect/Enable buttons, etc.) live
+         inside the modal body. See #modalBackdrop / .modal-dialog below
+         and app.js's openModal()/closeModal(). -->
+    <div id="topbarTriggers" style="display:contents">
+      <button id="btnOpenProjectModal" class="modal-trigger">📁 Project <span id="currentProjectLabel" class="status-text details-summary-status" style="font-weight:600;color:var(--accent)"></span></button>
+      <button id="btnOpenMidiModal" class="modal-trigger">🎛 MIDI/HW
+        <span id="serialStatus" class="status-pill offline details-summary-status">serial: offline</span>
+        <span id="midiStatus" class="status-pill offline details-summary-status">MIDI: not requested</span>
+      </button>
+      <button id="btnOpenServiceModal" class="modal-trigger">⚙ Service <span id="playbackServiceStatus" class="status-text details-summary-status"></span></button>
+    </div>
+    <template id="topbarTriggersPlaceholder"></template>
+  </header>
+
+  <!-- Hamburger menu body: starts EMPTY. #topbarTriggers, #timelineToolbar,
+       and #transportExtras are moved in here by app.js's MobileMenu
+       whenever the mobile breakpoint is active (and moved back out to
+       their placeholders above/below when it isn't) -- see the long
+       comment on #btnHamburgerMenu above for the full rationale. -->
+  <div id="mobileMenuModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Menu</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div id="mobileMenuBody"></div>
+  </div>
+
+  <!-- Shared backdrop + three modal bodies. Only one is ever visible at a
+       time (opening one auto-closes any other that happened to be open).
+       position:fixed + a backdrop click target behind the dialog — not
+       <dialog>'s native ::backdrop, so the exact same approach works
+       identically on browsers/older WebKit without full <dialog> support,
+       and so Escape-handling can be unified with the app's EXISTING
+       Escape handler (handleKeydown in app.js) instead of fighting
+       <dialog>'s own built-in Escape-to-close behavior. -->
+  <div id="modalBackdrop" class="modal-backdrop" style="display:none"></div>
+
+  <div id="projectModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Project</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="project-controls">
+      <select id="projectSelect"><option value="">— select project —</option></select>
+      <button id="btnNewProject">New</button>
+      <input id="projectNameInput" placeholder="project name" style="display:none" />
+      <button id="btnSaveProject" title="Create a named snapshot of the current (already-autosaved) state">Save (snapshot)</button>
+      <button id="btnRevertProject" title="Revert live project to the last saved snapshot" disabled>Revert to snapshot</button>
+      <button id="btnDeleteProject" title="Permanently delete the currently loaded project" disabled>Delete project</button>
+      <!-- "Add an option to Export and Download the project as a project
+           file, in a format that can later be imported." Export produces
+           one self-contained .webdaw.json (full project + every
+           referenced audio file's bytes, base64-embedded) via a real
+           browser download (anchor + Blob, not just opening the URL --
+           see app.js's exportCurrentProject() for why). Import re-opens
+           that exact file as a brand-new project (never overwrites). -->
+      <button id="btnExportProject" title="Download the current project (including its audio files) as a single file you can later re-import" disabled>⬇ Export project</button>
+      <button id="btnImportProject" title="Import a previously-exported .webdaw.json project file">⬆ Import project</button>
+      <input id="importProjectInput" type="file" accept=".json,application/json" style="display:none" />
+      <span id="projectStatus" class="status-text"></span>
+    </div>
+  </div>
+
+  <div id="midiModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>MIDI / Hardware setup</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="hw-controls">
+      <select id="serialPortSelect"></select>
+      <button id="btnSerialRefresh">⟳</button>
+      <button id="btnSerialConnect">Connect</button>
+
+      <button id="btnMidiRequest">Enable Web MIDI</button>
+      <button id="btnMidiRescan">⟳ devices</button>
+      <!-- Full-length MIDI status/error detail lives HERE, inside the
+           modal body where there's room to wrap — NOT on the topbar
+           trigger button, which keeps a short fixed-width label
+           (#midiStatus) plus a tooltip (title attr) carrying this same
+           text as a fallback. A long error string (e.g. "MIDI: blocked/
+           unavailable — Web MIDI API not available in this browser (try
+           Chrome/Edge)") previously lived directly on the trigger
+           button's own text and visibly blew out its width, distorting
+           the whole topbar layout — see app.js's enableWebMidi() catch
+           block and README. -->
+      <div id="midiStatusDetail" class="status-text" style="word-break:break-word"></div>
+    </div>
+  </div>
+
+  <div id="serviceModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Service run</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="playback-service-panel" title="Headless loop-playback: drives serial hardware from a chosen project's motion automation, looping indefinitely, independent of this editing session">
+      <select id="playbackServiceProjectSelect"><option value="">— project —</option></select>
+      <button id="btnPlaybackServiceStart">▶ Run on device (loop)</button>
+      <button id="btnPlaybackServiceStop" disabled>Stop</button>
+    </div>
+  </div>
+
+  <!-- Track name/color editor — a floating modal (same pattern as
+       Project/MIDI/Service above), opened by tapping a track's name or
+       color dot in its head (see timeline.js's openTrackEditModal()).
+       Previously name/color were edited via always-visible inline
+       inputs in the track head itself — cramped and easy to mis-tap on
+       touch, especially a tiny native color-picker swatch, and the name
+       input competed for the limited width of the (possibly collapsed)
+       track head. A modal gives both fields room to breathe and a
+       proper Apply/Cancel, consistent with the rest of the app's touch-
+       friendly editing (the point editor popover already works this
+       way, just anchored near the point rather than centered). -->
+  <div id="trackEditModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Edit track</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="track-edit-controls">
+      <label>Name <input id="teName" type="text" /></label>
+      <label>Color <input id="teColor" type="color" /></label>
+      <!-- "The settings and buttons of the automation tracks are still
+           on the track. I want them moved to the modal that opens when
+           clicking on the track name. Everything except name and the
+           rec enable." This whole section is MOTION-TRACK-ONLY (hidden
+           for audio tracks — see openTrackEditModal()'s kind==='motion'
+           check) and holds every control that used to live inline on
+           a motion track's head: reorder, min/max range, Learn MIDI +
+           current binding, hardware target (node/axis), and Delete
+           track.
+
+           "Remove the 'Collapsed (shorter lane)' checkbox, and move
+           the 'Enabled' checkbox from the modal back to the track,
+           next to 'Rec'" -- Collapsed is gone entirely (see
+           timeline.js's openTrackEditModal()/toggleCollapsed() — the
+           collapse/expand feature itself is untouched, there's just
+           no UI control for it left anywhere right now); Enabled
+           moved back to the track head (see renderMotionTrack() in
+           timeline.js), next to the Rec checkbox it now sits beside. -->
+      <div id="teMotionExtra" style="display:none">
+        <div class="row" style="justify-content:space-between">
+          <span style="font-size:12px;color:var(--text-dim)">Track order</span>
+          <span>
+            <button id="teMoveUp" class="reorder-btn" title="Move track up">▲</button>
+            <button id="teMoveDown" class="reorder-btn" title="Move track down">▼</button>
+          </span>
+        </div>
+        <div class="row">
+          <label style="flex:1">Min <input id="teMin" type="number" style="width:100%" /></label>
+          <label style="flex:1">Max <input id="teMax" type="number" style="width:100%" /></label>
+        </div>
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <button id="teLearn" class="learn-btn">Learn MIDI</button>
+          <span id="teBindingText" style="font-size:11px;color:var(--text-dim)"></span>
+        </div>
+        <div class="row">
+          <label style="flex:1">Hardware node
+            <select id="teHwNode" style="width:100%" title="Node id (hardware target)">
+              <option value="">–</option>
+              <option value="0">0</option><option value="1">1</option><option value="2">2</option>
+              <option value="3">3</option><option value="4">4</option><option value="5">5</option>
+              <option value="6">6</option><option value="7">7</option><option value="8">8</option>
+            </select>
+          </label>
+          <label style="flex:1">Axis
+            <select id="teHwAxis" style="width:100%">
+              <option value="x">x</option>
+              <option value="y">y</option>
+              <option value="relay">relay</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <button id="teDeleteTrack" style="color:#e15555">🗑 Delete track</button>
+        </div>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button id="teCancel" data-close-modal>Cancel</button>
+        <button id="teApply">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- "When double clicking or tapping on an audio clip, I want to open
+       a floating modal menu that shows information about the clip, and
+       allows to set the start position, track, and an option to remove
+       it, or duplicate it." Replaces the old plain confirm()-based
+       "double-click to delete" behavior on a clip's drag-handle — see
+       timeline.js's openClipInfoModal() for the wiring (reuses the
+       SAME shared #modalBackdrop / openModal() / closeAllModals()
+       infrastructure as #trackEditModal above, so Escape/backdrop-click/
+       one-modal-at-a-time all work identically for free). -->
+  <div id="clipInfoModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Audio clip</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="clip-info-controls">
+      <div id="ciFileName" class="clip-info-filename"></div>
+      <div id="ciDuration" class="status-text"></div>
+      <label>Start position (s) <input id="ciStartTime" type="number" min="0" step="0.01" /></label>
+      <label>Track <select id="ciTrack"></select></label>
+      <div class="row" style="justify-content:space-between;gap:8px">
+        <button id="ciDuplicate" title="Duplicate this clip, placed right after the original ends on the same track">⧉ Duplicate</button>
+        <button id="ciRemove" class="danger" title="Delete this clip">🗑 Remove</button>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button id="ciCancel" data-close-modal>Cancel</button>
+        <button id="ciApply">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="transportBar">
+    <button id="btnGotoStart" title="Go to start">⏮</button>
+    <button id="btnPlay" title="Play">▶</button>
+    <button id="btnPause" title="Pause">⏸</button>
+    <button id="btnStop" title="Stop">⏹</button>
+    <button id="btnRecord" title="Arm record">⏺</button>
+    <button id="btnGotoEnd" title="Go to end">⏭</button>
+    <span id="timeDisplay">00:00.000</span>
+    <span id="transportState" class="status-text">stopped</span>
+
+    <!-- "Everything other than the tracks and transport buttons should
+         be hidden in a hamburger menu" -- these are the transport-bar
+         controls that are NOT one of the 6 transport buttons above (and
+         not the time/state display, kept visible as essential at-a-
+         glance playback feedback): mono-mix toggle, punch in/out/pre-
+         roll, the Shortcuts popover trigger, and the Mixer visibility
+         toggle. #transportExtras (and everything inside it) gets moved
+         into the hamburger menu body on narrow viewports by app.js's
+         MobileMenu, and moved back here when the viewport widens again
+         -- see the #btnHamburgerMenu comment up in the header for the
+         full move/restore mechanism. display:contents so this wrapper
+         itself never affects the existing flex layout of #transportBar
+         while it's sitting back in its normal desktop position. -->
+    <div id="transportExtras" style="display:contents">
+      <!-- "On the browser audio will always be mixed to mono, so the
+           checkbox is unnecessary" -- the #monoMixToggle checkbox that
+           used to live here is gone; mono-mix is now unconditional
+           (see audio-engine.js's ensureMonoMixGraph(), which every
+           clip routes through on every play() call, no flag to check).
+           Still true that this is a purely local browser-playback
+           detail (no separate hardware audio pipeline exists today, so
+           this has zero effect on the project file, the Pi host, or
+           any other viewer) -- it just no longer needs a user decision
+           attached to it. -->
+
+      <span class="punch-controls" title="Punch-in/out recording segment: drag on the ruler, or set exact times here">
+        <label>In <input id="punchInInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
+        <label>Out <input id="punchOutInput" type="number" step="0.01" min="0" placeholder="–" style="width:70px" /></label>
+        <label>Pre-roll (s) <input id="prerollInput" type="number" step="0.1" min="0" value="2" style="width:55px" /></label>
+        <button id="btnClearPunch" title="Clear punch segment (record the whole pass, as before)">Clear punch</button>
+        <!-- Persistent, hard-to-miss punch-range status, placed right next
+             to the transport controls (not just the timeline-ruler overlay,
+             which can be scrolled out of view). Reflects Timeline's actual
+             internal punchIn/punchOut state at all times, via onPunchChange
+             — see app.js. A stale punch range left over from earlier
+             testing silently scopes recording capture to that tiny window;
+             this makes it impossible to miss that one is still active. -->
+        <span id="punchStatus" class="status-pill offline" title="Current punch-in/out recording window (off = full-pass record)">Punch: off</span>
+      </span>
+
+      <span class="spacer"></span>
+      <button id="btnShortcuts" title="Keyboard shortcuts reference">⌨ Shortcuts</button>
+      <label><input type="checkbox" id="mixerToggle" checked /> Mixer</label>
+    </div>
+    <template id="transportExtrasPlaceholder"></template>
+  </div>
+
+  <!-- Keyboard shortcuts reference popover, opened by the ⌨ Shortcuts
+       button (or the '?' key) next to the transport. Plain static list,
+       no elaborate UI needed — see app.js toggleShortcutsPopover() /
+       handleKeydown() for the implementation this documents, and README
+       "Keyboard shortcuts" for the per-key rationale.
+
+       "All modals should be centered and fit entirely in screen ...
+       regardless screen orientation" -- this used to be fixed-
+       positioned at top:70px/right:20px with no max-height/scroll at
+       all. With 16 shortcut rows it's one of the TALLEST pieces of
+       floating content in the app, and a hardcoded 70px top offset
+       left zero margin on a short landscape phone -- exactly the kind
+       of viewport this app explicitly targets (see the phone-landscape
+       hamburger-menu work elsewhere in this file). Converted to a real
+       .modal-dialog for the same centering + max-height:85vh +
+       overflow-y:auto + orientation-safety every other modal gets for
+       free, rather than leaving this one as a bespoke exception. -->
+  <div id="shortcutsPopover" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Keyboard shortcuts</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <table style="font-size:12px; border-collapse:collapse">
+      <tbody>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>Space</kbd></td><td>Play / Stop toggle</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>Enter</kbd></td><td>Stop &amp; return to start</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>R</kbd></td><td>Toggle Record-arm</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>Home</kbd></td><td>Go to start</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>End</kbd></td><td>Go to end</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>←</kbd> / <kbd>→</kbd></td><td>Jog playhead 0.5s (keeps playing if currently playing)</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd></td><td>Jog playhead 5s (coarse)</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>+</kbd> / <kbd>-</kbd></td><td>Zoom in / out</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>\</kbd></td><td>Zoom to fit everything (⛶)</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Zoom to fit selected point(s) (🔍)</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>I</kbd> / <kbd>O</kbd></td><td>Mark punch-in / punch-out here</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>Delete</kbd> / <kbd>Backspace</kbd></td><td>Delete selected points</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>Ctrl/Cmd</kbd>+<kbd>A</kbd></td><td>Select all points (all tracks)</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>Escape</kbd></td><td>Clear selection / close popover</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>?</kbd></td><td>Toggle this panel</td></tr>
+      </tbody>
+    </table>
+    <div style="font-size:11px; color:var(--text-dim)">Disabled while typing in any text/number field or dropdown.</div>
+  </div>
+
+  <main id="mainArea">
+    <section id="timelineSection">
+      <!-- "Everything other than the tracks and transport buttons should
+           be hidden in a hamburger menu" -- the whole timeline toolbar
+           (add track buttons, zoom/row-height sliders, fit/zoom-selected,
+           point-selection tools) moves into the hamburger menu body on
+           narrow viewports. #timelineToolbarPlaceholder marks where it
+           gets moved back to when the viewport widens again -- see the
+           #btnHamburgerMenu comment in the header for the full
+           move/restore mechanism. -->
+      <template id="timelineToolbarPlaceholder"></template>
+      <div id="timelineToolbar">
+        <button id="btnAddAudioTrack">+ Audio track</button>
+        <button id="btnAddMotionTrack">+ Motion track</button>
+        <span class="spacer"></span>
+        <label>Zoom <input id="zoomRange" type="range" min="10" max="400" value="80" /></label>
+        <label>Row height <input id="vZoomRange" type="range" min="0.4" max="1" step="0.05" value="1" /></label>
+        <button id="btnFitAll" title="Auto-compute horizontal + vertical zoom to show the whole project with no scrolling">⛶ Fit all</button>
+        <button id="btnZoomSelected" title="Zoom/scroll to fit the currently-selected automation point(s) and the track(s) they're on" disabled>🔍 Zoom selected</button>
+        <span class="spacer-small" style="width:10px"></span>
+        <button id="btnSelectAllPoints" title="Select every automation point across every motion track (Ctrl/Cmd+A)">Select all points</button>
+        <button id="btnClearSelection" title="Deselect all points (Escape)">Clear selection</button>
+        <button id="btnDeleteSelected" title="Delete every currently-selected point (Delete/Backspace)" disabled>Delete selected</button>
+        <button id="btnTouchMultiSelect" title="Touch-only multi-select: while ON, tapping a point ADDS it to the current selection instead of replacing it (the touch equivalent of holding Shift/Ctrl while clicking)">Multi-select</button>
+      </div>
+      <!-- The ruler-overlay scroll thumb from an earlier pass has been
+           REMOVED: "propose a more intuitive and easier way to scroll
+           and zoom on the time dimension" replaced it with wheel/
+           trackpad pan+zoom and touch pinch-to-zoom (see timeline.js's
+           "Wheel/trackpad pan + anchored zoom" block), which make a
+           manually-dragged thumb unnecessary for day-to-day use. The
+           native browser scrollbar on #timelineScroll (overflow:auto)
+           remains as both the visual scroll-position indicator and a
+           still-draggable fallback -- nothing was removed without a
+           replacement, this just stopped needing a hand-rolled one. -->
+      <div id="timelineScroll">
+        <canvas id="rulerCanvas" height="28" title="Click to seek · Drag to select a punch range · Alt+drag to zoom into a timeframe · Scroll/swipe to pan · Ctrl/Cmd+scroll or pinch to zoom"></canvas>
+        <div id="tracksContainer"></div>
+        <div id="punchOverlayFull" class="punch-overlay-full" style="display:none"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="mixerPanel" class="mixer-panel"></div>
+
+  <!-- Hidden file inputs for audio load/replace. "Allow add audio clips
+       as wav or mp3" — accept both; the server itself has never
+       restricted upload file type (no fileFilter on its multer config,
+       see server/index.js), this `accept` attribute is purely what the
+       browser's native file picker defaults to showing/allowing. -->
+  <input type="file" id="audioFileInput" accept="audio/wav,audio/x-wav,.wav,audio/mpeg,audio/mp3,.mp3" style="display:none" />
+
+  <!-- Automation-point editor. "Some modals are still not centered,
+       the modal to edit automation points is one of them" -- this WAS
+       a point-anchored .popover with manually computed left/top
+       (positioned near the clicked point on the curve), never part of
+       the shared centered .modal-dialog system every other modal in
+       the app uses. Converted to a real .modal-dialog: dropped the
+       point-anchored positioning entirely (openPointEditor() in
+       timeline.js now just calls the shared window.openModal() instead
+       of setting style.left/top) and added the same header+close-
+       button markup convention as every other modal, so it inherits
+       centering AND "fit entirely in screen regardless of orientation"
+       for free from .modal-dialog's existing top:50%/left:50%/
+       transform:translate(-50%,-50%) + max-width:min(92vw,520px) +
+       max-height:85vh + overflow-y:auto rules, instead of needing its
+       own bespoke positioning math that had no viewport-edge awareness
+       at all (nothing stopped the old left/top from placing it
+       partially off-screen on a narrow/short viewport — the only
+       clamping was `Math.min(window.innerWidth - 220, ...)` on the
+       LEFT edge; nothing clamped the right, top, or bottom edges, and
+       nothing accounted for ORIENTATION at all). -->
+  <div id="pointEditor" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Edit point</strong><button class="modal-close" id="peClose">✕</button></div>
+    <div class="track-edit-controls">
+      <label>Time (s) <input id="peTime" type="number" step="0.01" /></label>
+      <label>Value <input id="peValue" type="number" step="0.1" /></label>
+      <label>Interp (to next)
+        <select id="peInterp">
+          <option value="linear">linear</option>
+          <option value="ease">ease</option>
+          <option value="step">step</option>
+        </select>
+      </label>
+      <button id="peApply">Apply</button>
+      <button id="peDelete">Delete point</button>
+    </div>
+  </div>
+
+  <script src="js/demo-shim.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/ws.js"></script>
+  <script src="js/audio-engine.js"></script>
+  <script src="js/waveform.js"></script>
+  <script src="js/midi.js"></script>
+  <script src="js/timeline.js"></script>
+  <script src="js/mixer.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

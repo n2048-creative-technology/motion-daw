@@ -1,0 +1,313 @@
+{
+  "id": "demo-project-001",
+  "name": "Demo Project",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "audioTracks": [
+    {
+      "id": "demo-audio-a",
+      "name": "Speaker A",
+      "color": "#4e9af1",
+      "fileName": "tone-a.mp3",
+      "filePath": "tone-a.mp3",
+      "markers": [],
+      "muted": false,
+      "pinned": false,
+      "clips": [
+        {
+          "id": "demo-clip-a",
+          "fileName": "tone-a.mp3",
+          "filePath": "tone-a.mp3",
+          "startTime": 0.5
+        }
+      ]
+    },
+    {
+      "id": "demo-audio-b",
+      "name": "Speaker B",
+      "color": "#4ec98a",
+      "fileName": "tone-b.mp3",
+      "filePath": "tone-b.mp3",
+      "markers": [],
+      "muted": false,
+      "pinned": false,
+      "clips": [
+        {
+          "id": "demo-clip-b",
+          "fileName": "tone-b.mp3",
+          "filePath": "tone-b.mp3",
+          "startTime": 2.5
+        }
+      ]
+    },
+    {
+      "id": "demo-audio-c",
+      "name": "Speaker C",
+      "color": "#e1a855",
+      "fileName": "tone-c.mp3",
+      "filePath": "tone-c.mp3",
+      "markers": [],
+      "muted": false,
+      "pinned": false,
+      "clips": [
+        {
+          "id": "demo-clip-c",
+          "fileName": "tone-c.mp3",
+          "filePath": "tone-c.mp3",
+          "startTime": 4.0
+        }
+      ]
+    }
+  ],
+  "motionTracks": [
+    {
+      "id": "demo-motion-pan",
+      "name": "Pan Sweep",
+      "color": "#f1904e",
+      "min": 0,
+      "max": 180,
+      "markers": [],
+      "midiBinding": null,
+      "showAsFader": true,
+      "hardwareTarget": {
+        "nodeId": 0,
+        "axis": "x"
+      },
+      "armed": false,
+      "muted": false,
+      "curve": {
+        "points": [
+          {
+            "id": "demo_pt_0_0",
+            "t": 0.0,
+            "v": 90.0,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_1_1",
+            "t": 0.5,
+            "v": 103.33,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_2_2",
+            "t": 1.0,
+            "v": 116.67,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_3_3",
+            "t": 1.5,
+            "v": 130.0,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_4_4",
+            "t": 2.0,
+            "v": 143.33,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_5_5",
+            "t": 2.5,
+            "v": 156.67,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_6_6",
+            "t": 3.0,
+            "v": 170.0,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_1_1",
+            "t": 3.5,
+            "v": 143.33,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_2_2",
+            "t": 4.0,
+            "v": 116.67,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_3_3",
+            "t": 4.5,
+            "v": 90.0,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_4_4",
+            "t": 5.0,
+            "v": 63.33,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_5_5",
+            "t": 5.5,
+            "v": 36.67,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_6_6",
+            "t": 6.0,
+            "v": 10.0,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_1_1",
+            "t": 6.5,
+            "v": 23.33,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_2_2",
+            "t": 7.0,
+            "v": 36.67,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_3_3",
+            "t": 7.5,
+            "v": 50.0,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_4_4",
+            "t": 8.0,
+            "v": 63.33,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_5_5",
+            "t": 8.5,
+            "v": 76.67,
+            "interp": "linear"
+          },
+          {
+            "id": "demo_pt_6_6",
+            "t": 9.0,
+            "v": 90.0,
+            "interp": "linear"
+          }
+        ],
+        "defaultInterp": "linear"
+      }
+    },
+    {
+      "id": "demo-motion-tilt",
+      "name": "Tilt Ramp",
+      "color": "#4e9af1",
+      "min": 0,
+      "max": 180,
+      "markers": [],
+      "midiBinding": null,
+      "showAsFader": true,
+      "hardwareTarget": {
+        "nodeId": 0,
+        "axis": "y"
+      },
+      "armed": false,
+      "muted": false,
+      "curve": {
+        "points": [
+          {
+            "id": "demo_tilt_0",
+            "t": 0,
+            "v": 20,
+            "interp": "ease"
+          },
+          {
+            "id": "demo_tilt_1",
+            "t": 2,
+            "v": 140,
+            "interp": "ease"
+          },
+          {
+            "id": "demo_tilt_2",
+            "t": 4.5,
+            "v": 60,
+            "interp": "ease"
+          },
+          {
+            "id": "demo_tilt_3",
+            "t": 7,
+            "v": 150,
+            "interp": "ease"
+          },
+          {
+            "id": "demo_tilt_4",
+            "t": 9,
+            "v": 90,
+            "interp": "ease"
+          }
+        ],
+        "defaultInterp": "ease"
+      }
+    },
+    {
+      "id": "demo-motion-gate",
+      "name": "Gate Steps",
+      "color": "#e15555",
+      "min": 0,
+      "max": 1,
+      "markers": [],
+      "midiBinding": null,
+      "showAsFader": true,
+      "hardwareTarget": {
+        "nodeId": 1,
+        "axis": "relay"
+      },
+      "armed": false,
+      "muted": false,
+      "curve": {
+        "points": [
+          {
+            "id": "demo_gate_0",
+            "t": 0,
+            "v": 0,
+            "interp": "step"
+          },
+          {
+            "id": "demo_gate_1",
+            "t": 1.2,
+            "v": 1,
+            "interp": "step"
+          },
+          {
+            "id": "demo_gate_2",
+            "t": 2.0,
+            "v": 0,
+            "interp": "step"
+          },
+          {
+            "id": "demo_gate_3",
+            "t": 3.5,
+            "v": 1,
+            "interp": "step"
+          },
+          {
+            "id": "demo_gate_4",
+            "t": 4.1,
+            "v": 0,
+            "interp": "step"
+          },
+          {
+            "id": "demo_gate_5",
+            "t": 5.8,
+            "v": 1,
+            "interp": "step"
+          },
+          {
+            "id": "demo_gate_6",
+            "t": 6.4,
+            "v": 0,
+            "interp": "step"
+          }
+        ],
+        "defaultInterp": "step"
+      }
+    }
+  ]
+}

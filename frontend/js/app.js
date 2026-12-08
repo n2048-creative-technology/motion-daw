@@ -323,7 +323,7 @@
     for (const { track, clip } of allClips) {
       setLoadingStatus(`Loading audio ${done + 1} of ${allClips.length}…`);
       try {
-        const buf = await AudioEngine.loadClip(clip.id, track.id, `/audio/${project.id}/${clip.fileName}`, clip.startTime);
+        const buf = await AudioEngine.loadClip(clip.id, track.id, `audio/${project.id}/${clip.fileName}`, clip.startTime);
         clip._peaks = Waveform.computePeaks(buf, 1200);
       } catch (e) {
         console.error('failed to load audio for clip', clip.id, 'on track', track.id, e);
@@ -617,7 +617,7 @@
             track.clips.push(newClip);
           }
           if (newClip.fileName) {
-            const buf = await AudioEngine.loadClip(newClip.id, trackId, `/audio/${project.id}/${newClip.fileName}`, newClip.startTime);
+            const buf = await AudioEngine.loadClip(newClip.id, trackId, `audio/${project.id}/${newClip.fileName}`, newClip.startTime);
             newClip._peaks = Waveform.computePeaks(buf, 1200);
           }
           Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
@@ -1449,7 +1449,7 @@
     // one clip's buffer the same way loadAudioBuffers() does for every
     // other clip.
     for (const clip of track.clips || []) {
-      const buf = await AudioEngine.loadClip(clip.id, track.id, `/audio/${project.id}/${clip.fileName}`, clip.startTime);
+      const buf = await AudioEngine.loadClip(clip.id, track.id, `audio/${project.id}/${clip.fileName}`, clip.startTime);
       clip._peaks = Waveform.computePeaks(buf, 1200);
     }
     Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
@@ -1470,7 +1470,7 @@
     if (!track) return;
     if (!Array.isArray(track.clips)) track.clips = [];
     track.clips.push(clip);
-    const buf = await AudioEngine.loadClip(clip.id, trackId, `/audio/${project.id}/${clip.fileName}`, clip.startTime);
+    const buf = await AudioEngine.loadClip(clip.id, trackId, `audio/${project.id}/${clip.fileName}`, clip.startTime);
     clip._peaks = Waveform.computePeaks(buf, 1200);
     Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
     Timeline.render();
