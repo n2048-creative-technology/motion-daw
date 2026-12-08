@@ -7,6 +7,90 @@ live automation recording. Built inside the existing `servo-motion-controller`
 repo, under `web-daw/`, without touching `firmware/`, `scripts-tools/`, or
 `docs/`.
 
+## Scope
+
+This app exists to let an artist (Olga Micinska, Rijksakademie residency)
+choreograph **physical servo motion** — pan/tilt heads, gates, pulses —
+in lockstep with a **multichannel audio piece**, the same way a video
+editor lines up cuts to a soundtrack, except the "cuts" are motor
+positions driven out over a serial link to real ESP32 hardware. It is
+not a general-purpose audio DAW: there's no mixing/EQ/effects chain,
+and audio tracks exist to be a *timing reference* for the motion
+automation, not a mix to be produced. Everything is built to run
+**headless on a Raspberry Pi 5** at the eventual installation site,
+reachable over Tailscale from any browser (laptop, iPad, phone) for
+remote editing/monitoring without needing a dedicated workstation.
+
+## Features
+
+- **Multitrack timeline** — any number of audio tracks (each holding
+  one or more waveform clips, independently positioned) alongside
+  motion/automation tracks (each with its own min/max range, color,
+  and editable curve), all on one scrollable/zoomable Canvas-rendered
+  timeline with a shared playhead.
+- **Audio playback** sample-locked via the Web Audio API — multiple
+  mono WAV clips per track, each with its own start time, scheduled
+  against one shared `AudioContext` so the whole piece stays in sync
+  regardless of how many clips are playing.
+- **Point-and-click automation curve editing** — click-drag to add/
+  move curve points directly on the canvas, double-click/double-tap a
+  point to open an editor (exact time/value/interpolation), marquee-
+  select multiple points, linear/step/ease interpolation per segment.
+- **Live MIDI-fader recording** — bind any class-compliant MIDI
+  controller's fader/knob to a motion track with one click (Learn
+  MIDI), then arm + record: moving the physical fader during playback
+  writes a new automation curve in real time, tape-style (only the
+  span actually recorded over gets replaced — everything before/after
+  is left untouched). A touch/mouse fader in the on-screen mixer works
+  identically, with or without real MIDI hardware attached — useful
+  for an iPad-only session with nothing plugged in.
+- **Punch-in/out recording** with adjustable pre-roll, so a re-take
+  only overwrites the exact window intended.
+- **Hardware output** — motion tracks can be assigned to a specific
+  node/axis on the real ESP32 "Master" rig and driven live over the
+  existing serial protocol during playback, so what you see on screen
+  is what the physical servos do.
+- **Project save/load, versioned snapshots + one-click revert**, and
+  full **export/import** as a single self-contained bundle (JSON +
+  every referenced audio file, base64-embedded) for backing up or
+  moving a project between machines.
+- **Responsive across devices** — laptop, iPad (portrait/landscape),
+  and phone (portrait/landscape, with a collapsing hamburger menu for
+  the toolbar) are all first-class targets, not an afterthought; see
+  screenshots below.
+- **Multi-tab/multi-viewer consistency** — track arm/mute state and
+  MIDI bindings are shared live across every open browser tab via
+  WebSocket, so a second device watching the same project sees the
+  same state without a refresh.
+
+## Screenshots
+
+**Main timeline** — three audio tracks with waveforms, motion tracks
+with their automation curves, and the bottom mixer panel with a fader
+per motion track:
+
+<img src="images/timeline-overview.png" alt="Servo Web DAW main timeline: audio waveforms, motion automation curves, and mixer panel" width="800">
+
+**Editing a motion track** — centered modal for name/color/range,
+Learn MIDI binding, and hardware node/axis assignment:
+
+<img src="images/edit-track-modal.png" alt="Edit track modal: name, color, min/max range, Learn MIDI button, hardware node/axis dropdowns" width="700">
+
+**Project loading** — a servo-themed animated dial plus a real
+progress bar while audio clips decode:
+
+<img src="images/loading-overlay.png" alt="Loading overlay with animated dial, status text, and progress bar" width="500">
+
+**On a phone** — collapsing hamburger menu (portrait and landscape
+both trigger it) keeps the toolbar usable on a small screen:
+
+<img src="images/mobile-phone-portrait.png" alt="Phone portrait view: compact toolbar, track heads with Rec/Enabled, mixer panel" width="320"> <img src="images/mobile-hamburger-menu.png" alt="Phone landscape: open hamburger menu with toolbar controls stacked" width="320">
+
+**On an iPad (landscape)** — full desktop-style layout, since there's
+enough room:
+
+<img src="images/ipad-landscape.png" alt="iPad landscape view: full timeline and toolbar, same layout as desktop" width="700">
+
 ## Tech stack & why
 
 - **Backend**: Node.js + Express + `ws` (WebSocket) + `serialport`.
