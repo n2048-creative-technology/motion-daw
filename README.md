@@ -3947,3 +3947,73 @@ accumulated across this session's repro/verification work (both now
 contain zero non-recorded points, matching their expected clean
 state); audio clip positions and motion-track muted/armed flags were
 already at the known baseline and untouched.
+
+## Fixed: MIDI faders stopped recording after working once
+
+Bug report, verbatim: "on the laptop, midi faders are failing to
+record movements, even after learned. they worked once. examine the
+code and make sure it can work, at that any manual input takes
+priority over existing automation."
+
+Root cause, in `frontend/js/midi.js`'s `WebMidi.attachAll()`: this
+only ever attached `onmidimessage` to a given MIDI device NAME ONCE —
+`if (!openInputs.has(input.name)) { ... }` permanently skipped
+re-attaching on every subsequent call. But `access.onstatechange`
+(set in `request()`) calls `attachAll()` again on EVERY MIDI hotplug/
+reconnect event the browser reports — and the Web MIDI API does not
+guarantee the SAME `MIDIInput` object comes back for a device that
+reconnects (a cable wiggle, a powered USB hub cycling the port, the
+controller itself sleeping/waking, or the OS simply re-enumerating
+it can all hand back a brand-new `MIDIInput` instance with the
+identical `.name`). The stale by-name guard then permanently skipped
+re-attaching the handler to that new, actually-live object — the old
+object sitting in `openInputs` is now disconnected and will never
+fire again, while the new one (the one every real fader movement from
+then on goes through) never got a handler wired up *at all*. A
+MIDI-learn binding captured before the first such reconnect stays
+saved correctly (it only needed one message to get through), which is
+exactly why this presented as "it worked once" rather than "it never
+worked" — learn mode succeeds, then the very next hotplug/reconnect
+event silently kills live capture for every track bound to that
+device, with no error shown anywhere.
+
+Fixed by making `attachAll()` fully idempotent: unconditionally
+(re-)assign `onmidimessage` on every call, for every currently
+reported input, instead of gating on a by-name "have we ever seen
+this" guard. Reassigning an already-correct handler is a no-op in
+practice and `attachAll()` only ever runs on an explicit Web MIDI
+request or a genuine connect/disconnect state change (never on a hot
+path), so there's no meaningful cost to doing this every time.
+
+**Verified** two ways:
+1. Confirmed the OLD code actually fails in exactly this scenario: a
+   fake `MIDIInput`-shaped object simulating a real reconnect (same
+   device `.name`, brand-new object instance, exactly what a cable
+   wiggle/hub power-cycle/controller sleep-wake produces) throws
+   `TypeError: onmidimessage is not a function` on the post-reconnect
+   object with the old code — i.e. the handler was never attached at
+   all, not just stale.
+2. Confirmed the FIX resolves it: the same simulated-reconnect
+   sequence now correctly re-attaches, and a CC message sent through
+   the post-reconnect object delivers end-to-end through
+   `WebMidi.onCc`.
+3. Full end-to-end real-recording verification (not just the
+   reconnect case in isolation): armed a motion track that already
+   had 76 points of pre-existing automation, learned a (fake) MIDI
+   binding through the real Enable-Web-MIDI → Learn-MIDI UI flow,
+   pressed Record+Play, sent a simulated fader sweep through
+   `WebMidi`'s real decode path, and confirmed: the recording-activity
+   readout updated live ("6 smp · 127.6"), new samples were captured
+   and spliced into the curve exactly over the recorded window
+   (tape-style progressive erasure — only the 0–0.5s window actually
+   captured was replaced, everything else in the pre-existing curve
+   was left untouched), and stopping finalized correctly. This directly
+   demonstrates manual (live MIDI/fader) input taking priority over
+   existing automation for a track that had pre-existing data, which
+   was the second half of the request.
+
+Pure frontend change — no production restart needed, confirmed live.
+Cleaned up all test-induced state from this round's verification
+(stray recorded points, armed/muted flags, and a test MIDI binding on
+Pan Sweep and Pulse FX), confirmed restored to exactly match
+production's own live baseline before finishing.

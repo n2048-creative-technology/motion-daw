@@ -40,11 +40,36 @@ const WebMidi = (() => {
 
   function attachAll() {
     if (!access) return;
+    // BUG ("midi faders are failing to record movements, even after
+    // learned. they worked once"): this used to gate on
+    // `!openInputs.has(input.name)` -- attach once per device NAME, ever,
+    // then skip re-attaching on every subsequent call. But
+    // access.onstatechange (below) calls attachAll() again on EVERY
+    // MIDI hotplug/reconnect event -- and the browser does not always
+    // hand back the SAME MIDIInput object for a device that reconnects
+    // (cable wiggle, a powered USB hub cycling the port, the controller
+    // itself sleeping/waking, or simply the OS re-enumerating it) -- it
+    // can issue a brand-new MIDIInput instance with the same `.name`.
+    // The stale guard then permanently skipped re-attaching
+    // onmidimessage to that NEW, actually-live object: the OLD object
+    // sitting in `openInputs` is disconnected and will never fire again,
+    // while the new one -- the one every real fader movement now goes
+    // through -- never got a handler at all. A MIDI-learn binding
+    // captured before the first such reconnect stays saved correctly
+    // (it only needed ONE message to get through), which is exactly why
+    // this looked like "it works once" rather than "it never works".
+    //
+    // Fixed by making this fully idempotent instead: unconditionally
+    // (re-)assign onmidimessage on every call, for every currently
+    // reported input, and always refresh openInputs' reference to
+    // whichever object is CURRENTLY live. Reassigning a handler that's
+    // already correct is a no-op in practice (cheap, and attachAll()
+    // only runs on an actual Web MIDI request or a genuine
+    // connect/disconnect state change -- never on a hot path), so there
+    // is no meaningful cost to doing this every time instead of once.
     for (const input of access.inputs.values()) {
-      if (!openInputs.has(input.name)) {
-        input.onmidimessage = (ev) => handleMessage(input.name, ev.data);
-        openInputs.set(input.name, input);
-      }
+      input.onmidimessage = (ev) => handleMessage(input.name, ev.data);
+      openInputs.set(input.name, input);
     }
   }
 
