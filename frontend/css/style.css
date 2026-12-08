@@ -543,9 +543,30 @@ a { color: var(--accent); }
    here; app.js's MobileMenu also toggles its inline style as a
    defensive belt-and-suspenders in case matchMedia and this value
    ever drift apart (see that module's comment), but this media query
-   is the one that actually matters day to day. */
+   is the one that actually matters day to day.
+
+   "On mobile, in landscape mode, I still want to hide sections in a
+   hamburger menu, just as in portrait mobile" -- the width-only check
+   above misses phone LANDSCAPE entirely: rotating a phone swaps which
+   dimension is short, so a phone that's narrow enough in portrait
+   (<=720px wide) becomes WIDE in landscape (its portrait height, up
+   to ~926px on a large phone, becomes the landscape width) and no
+   longer matches max-width:720px at all -- it would silently fall
+   back to the full desktop toolbar layout mid-rotation. Added a
+   second clause keyed on HEIGHT instead of width for exactly this
+   case: a phone in landscape is still short top-to-bottom (~360-430px
+   on every current phone, portrait-mode height minus browser chrome),
+   while an iPad in landscape is NOT (~768-834px, its own portrait
+   WIDTH) -- so max-height:500px catches every real phone in landscape
+   without also catching an iPad's landscape orientation, which
+   correctly keeps its own separate wide-layout tweaks (see the
+   `pointer:coarse` + `orientation:landscape` ruleset above) instead of
+   losing them to the mobile hamburger treatment it was never meant to
+   get. pointer:coarse is kept on this clause (not height alone) so an
+   unusually short DESKTOP browser window — resizing a laptop window
+   very short, not a touch device — isn't mistaken for a phone either. */
 #btnHamburgerMenu { display: none; font-size: 18px; line-height: 1; padding: 6px 12px; }
-@media (max-width: 720px) {
+@media (max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px) {
   #btnHamburgerMenu { display: inline-block; }
 }
 /* #mobileMenuBody receives #topbarTriggers/#timelineToolbar/

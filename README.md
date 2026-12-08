@@ -3657,3 +3657,45 @@ muted, three stray leftover curve points, altered min/max/hardware-
 target values) — all restored to the project's exact known baseline,
 confirmed via a full post-cleanup data dump.
 
+## Mobile hamburger menu now also triggers in phone landscape
+
+"On mobile, in landscape mode, I still want to hide sections in a
+hamburger menu, just as in portrait mobile."
+
+The hamburger breakpoint was `max-width: 720px` — purely width-based.
+That's correct for portrait (a phone is narrow top-to-bottom), but
+rotating the SAME phone to landscape swaps which dimension is short:
+its portrait height (up to ~926px on a large phone) becomes the
+landscape width, which no longer matches `max-width: 720px` at all.
+The hamburger silently vanished and the full desktop toolbar came
+back mid-rotation.
+
+Fixed by adding a second clause to the media query, keyed on HEIGHT
+instead of width: `(pointer: coarse) and (orientation: landscape) and
+(max-height: 500px)`. A phone in landscape is still short top-to-
+bottom (~360–430px on every current phone), while an iPad in
+landscape is NOT (~768–834px, its own portrait width) — so this
+catches real phones without also pulling iPads into a treatment they
+were never meant to get (iPads keep their own separate landscape
+tweaks, the `pointer:coarse` + `orientation:landscape` ruleset earlier
+in style.css). `pointer:coarse` is kept so an unusually short desktop
+mouse window isn't mistaken for a phone either. The JS-side
+`matchMedia()` check in app.js (which actually moves the toolbar
+groups into `#mobileMenuBody`) was updated to the identical combined
+query — it must mirror the CSS exactly, or the button and the actual
+group-move could drift into a broken half-state.
+
+**Verified** via real device-metric emulation (not just a narrow
+window — genuine `mobile: true` + touch emulation matching a real
+phone): confirmed a phone at 844×390 landscape now shows the
+hamburger AND actually moves all three toolbar groups into the menu
+(not just the button appearing cosmetically); confirmed the menu
+opens and its content is genuinely usable, matching portrait; and
+confirmed NO regression on the three cases that must stay unaffected
+— plain desktop (1920×1080, mouse), phone portrait (390×844, still
+works as before), and iPad landscape (1194×834, correctly stays on
+its own wider layout, hamburger stays hidden).
+
+Pure frontend change — no production restart needed, confirmed live
+via `curl` against the deployed files. No project data was touched
+this round (read-only verification).

@@ -1094,7 +1094,13 @@
       if (!isMobile && el('mobileMenuModal').style.display !== 'none') closeAllModals();
     }
     function init() {
-      const mq = window.matchMedia('(max-width: 720px)');
+      // Must mirror style.css's #btnHamburgerMenu media query EXACTLY
+      // (see that CSS comment for the full landscape-phone reasoning) —
+      // this is the belt-and-suspenders JS-side check, so a drift
+      // between the two would show the button via CSS but never
+      // actually move the toolbar groups into the menu via JS (or vice
+      // versa), a broken half-state worse than either rule alone.
+      const mq = window.matchMedia('(max-width: 720px), (pointer: coarse) and (orientation: landscape) and (max-height: 500px)');
       apply(mq.matches);
       mq.addEventListener('change', (e) => apply(e.matches));
       el('btnHamburgerMenu').addEventListener('click', () => openModal('mobileMenuModal'));
