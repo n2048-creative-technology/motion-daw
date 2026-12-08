@@ -359,6 +359,12 @@
         <span id="punchStatus" class="status-pill offline" title="Current punch-in/out recording window (off = full-pass record)">Punch: off</span>
       </span>
 
+      <!-- Where audio plays. "Host" = the machine running the server, through
+           the output + channel mapping set in the Service modal (shared by
+           every client, see server/transport-audio.js). "Browser" = this
+           device's own Web Audio mono mix (per device, localStorage). -->
+      <label title="Play the project's audio on the host computer (Service → Audio output) while the transport plays. Shared by all connected clients."><input type="checkbox" id="hostAudioToggle" checked /> Host audio <span id="hostAudioStatus" class="status-text"></span></label>
+      <label title="Play audio in this browser (mono mix). Per device: turn off on an iPad, or on the host's own browser when Host audio is on."><input type="checkbox" id="browserAudioToggle" checked /> Browser audio</label>
       <span class="spacer"></span>
       <button id="btnShortcuts" title="Keyboard shortcuts reference">⌨ Shortcuts</button>
       <label><input type="checkbox" id="mixerToggle" checked /> Mixer</label>

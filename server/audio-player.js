@@ -60,6 +60,12 @@ class AudioPlayer {
    * module exists). */
   constructor(deps) {
     this.deps = deps;
+    // renderTag: distinguishes render files of different AudioPlayer
+    // instances (playback service vs. the GUI transport's host audio)
+    // so they never overwrite each other's mix for the same project.
+    this.renderTag = deps.renderTag || '';
+    // loop: the service loops forever; the GUI transport plays once.
+    this.loop = deps.loop !== false;
     this.renderPath = null; // path to the currently-rendered master mix file, or null
     this.renderedForProjectId = null;
     this.deviceId = null;
@@ -79,6 +85,7 @@ class AudioPlayer {
   position() {
     if (!this.isPlaying || !this.durationSec) return this.pausedAtSec;
     const elapsed = (Date.now() - this.startedAtMs) / 1000;
+    if (!this.loop) return Math.min(this.pausedAtSec + elapsed, this.durationSec);
     return (this.pausedAtSec + elapsed) % this.durationSec;
   }
 
@@ -102,7 +109,7 @@ class AudioPlayer {
       // nominal 1s duration rather than erroring — mirrors
       // PlaybackService.computeDuration()'s own "floor at 1s so an
       // empty project doesn't divide-by-zero loop instantly" posture.
-      const outPath = path.join(os.tmpdir(), `webdaw-audio-${doc.id}.wav`);
+      const outPath = path.join(os.tmpdir(), `webdaw-audio-${this.renderTag}${doc.id}.wav`);
       await execFileP('ffmpeg', ['-y', '-f', 'lavfi', '-i', `anullsrc=channel_layout=${channelCount}c:sample_rate=${RENDER_SAMPLE_RATE}`, '-t', '1', outPath]);
       this.renderPath = outPath;
       this.renderedForProjectId = doc.id;
@@ -128,7 +135,7 @@ class AudioPlayer {
       }
     }
     if (clipMeta.length === 0) {
-      const outPath = path.join(os.tmpdir(), `webdaw-audio-${doc.id}.wav`);
+      const outPath = path.join(os.tmpdir(), `webdaw-audio-${this.renderTag}${doc.id}.wav`);
       await execFileP('ffmpeg', ['-y', '-f', 'lavfi', '-i', `anullsrc=channel_layout=${channelCount}c:sample_rate=${RENDER_SAMPLE_RATE}`, '-t', '1', outPath]);
       this.renderPath = outPath;
       this.renderedForProjectId = doc.id;
@@ -190,7 +197,7 @@ class AudioPlayer {
     filterParts.push(`${mergeInputs.join('')}amerge=inputs=${channelCount}[mixout]`);
     const filterComplex = filterParts.join(';');
 
-    const outPath = path.join(os.tmpdir(), `webdaw-audio-${doc.id}.wav`);
+    const outPath = path.join(os.tmpdir(), `webdaw-audio-${this.renderTag}${doc.id}.wav`);
     const args = ['-y'];
     for (const f of inputs) args.push('-i', f);
     args.push(
@@ -234,10 +241,14 @@ class AudioPlayer {
     const startAt = typeof fromSec === 'number' ? fromSec : this.pausedAtSec;
     const args = ['-hide_banner', '-loglevel', 'error'];
     if (startAt > 0) args.push('-ss', String(startAt));
-    args.push('-stream_loop', '-1', '-i', this.renderPath, '-f', 'alsa', deviceId);
-    this.proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
-    this.proc.on('exit', () => { this.proc = null; });
-    this.proc.stderr.on('data', () => {}); // drained, not logged — loglevel error above keeps this quiet in the common case
+    if (this.loop) args.push('-stream_loop', '-1');
+    args.push('-i', this.renderPath, '-f', 'alsa', deviceId);
+    const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    this.proc = proc;
+    // Only clear this.proc if it's still THIS process (a fast stop+start
+    // must not let the old process's late exit null out the new one).
+    proc.on('exit', () => { if (this.proc === proc) this.proc = null; });
+    proc.stderr.on('data', () => {}); // drained, not logged — loglevel error above keeps this quiet in the common case
     this.startedAtMs = Date.now();
     this.pausedAtSec = startAt;
   }
@@ -250,20 +261,21 @@ class AudioPlayer {
    * returning immediately) so the ALSA device is GENUINELY free by the
    * time this resolves — callers that then immediately start() again
    * (resume, seek-while-playing) can rely on that, rather than racing
-   * the OS's own device-teardown timing. Falls back to SIGKILL if the
-   * process hasn't exited within 2s (should not happen in practice;
-   * belt-and-suspenders against ffmpeg wedging on a device that won't
-   * release). */
+   * the OS's own device-teardown timing. */
   stop() {
     if (!this.proc) return Promise.resolve();
     const pos = this.position();
     this.pausedAtSec = pos;
     const proc = this.proc;
+    // SIGKILL, not SIGTERM: on SIGTERM ffmpeg first plays out its buffered
+    // ALSA audio (~700ms measured through PipeWire), so Stop audibly lagged
+    // and every seek/restart waited for it. There's nothing to finalize (it
+    // only streams an already-rendered file), and the kernel releases the
+    // device the moment the process dies (~10ms measured).
     return new Promise((resolve) => {
-      const onExit = () => { clearTimeout(killTimer); resolve(); };
-      proc.once('exit', onExit);
-      const killTimer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch (e) { /* already gone */ } }, 2000);
-      try { proc.kill('SIGTERM'); } catch (e) { onExit(); }
+      if (proc.exitCode !== null || proc.signalCode !== null) return resolve();
+      proc.once('exit', () => resolve());
+      try { proc.kill('SIGKILL'); } catch (e) { resolve(); }
     });
   }
 

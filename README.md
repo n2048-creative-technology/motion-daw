@@ -49,6 +49,14 @@ editing/monitoring.
   headless installation service mixes and plays every mapped track
   through the actual hardware, synced to the motion loop — not just
   audio-through-the-browser.
+- **Host audio while editing** — pressing Play in the GUI also plays
+  the project on the host computer (same output + channel mapping as
+  the service), following play/pause/seek, so the sound comes from the
+  installation's speakers alongside the motors even when the GUI runs
+  on an iPad. Transport-bar toggles: **Host audio** (shared by every
+  client; skipped while the playback service is running) and
+  **Browser audio** (per device — mute the iPad, or the host's own
+  tab to avoid hearing it twice).
 - **Project save/load, snapshots + revert, export/import** as a
   single self-contained bundle (JSON + every audio file).
 - **Responsive**: laptop, iPad, and phone (portrait/landscape, with a

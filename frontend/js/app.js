@@ -1286,7 +1286,7 @@
       // off 'recording_sample'). See applyProgressiveErasure() above.
       if (transportState.state === 'recording') applyProgressiveErasure(pos);
       // live mixer values from curve playback (for tracks not currently being recorded)
-      for (const track of project.motionTracks) {
+      for (const track of (project ? project.motionTracks : [])) {
         if (!track.showAsFader) continue;
         if (track.muted) continue; // muted motion tracks: inert, skip live mixer display too
         if (transportState.recordingTracks.includes(track.id)) continue; // live MIDI feed drives this one instead
@@ -1599,6 +1599,19 @@
     el('btnStop').addEventListener('click', stop);
     el('btnRecord').addEventListener('click', toggleRecord);
     el('mixerToggle').addEventListener('change', (e) => Mixer.setVisible(e.target.checked));
+    // Browser audio: per device, remembered across reloads.
+    const browserAudioOn = localStorage.getItem('browserAudio') !== 'off';
+    el('browserAudioToggle').checked = browserAudioOn;
+    AudioEngine.setMuted(!browserAudioOn);
+    el('browserAudioToggle').addEventListener('change', (e) => {
+      localStorage.setItem('browserAudio', e.target.checked ? 'on' : 'off');
+      AudioEngine.setMuted(!e.target.checked);
+    });
+    // Host audio: server-side and shared; the checkbox mirrors the server's
+    // state via the 'host_audio' broadcast (sent on connect and on change).
+    el('hostAudioToggle').addEventListener('change', (e) => {
+      Ws.send({ type: 'set_host_audio', enabled: e.target.checked });
+    });
 
     el('punchInInput').addEventListener('change', applyPunchFieldsToTimeline);
     el('punchOutInput').addEventListener('change', applyPunchFieldsToTimeline);
@@ -1666,6 +1679,13 @@
     el('audioOutputDeviceSelect').addEventListener('change', setProjectAudioOutput);
 
     Ws.on('transport', (msg) => { transportState = msg; });
+    Ws.on('host_audio', (msg) => {
+      el('hostAudioToggle').checked = !!msg.enabled;
+      const status = el('hostAudioStatus');
+      status.textContent = msg.error ? '⚠' : (msg.playing ? '♪' : '');
+      status.title = msg.error || (msg.playing ? 'playing on host' : '');
+      status.style.color = msg.error ? 'var(--danger, #e66)' : '';
+    });
     // Another connected client (or this one, echoed back) changed a
     // track's armed/muted flag via set_track_flags. Reflect it into
     // THIS client's local project.motionTracks + re-render so two open

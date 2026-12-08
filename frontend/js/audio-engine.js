@@ -38,6 +38,12 @@ const AudioEngine = (() => {
   // monoMergeGain (see ensureMonoMixGraph() below) instead of
   // branching on a flag.
   let monoMergeGain = null; // lazily created the first time it's needed
+  // Per-device "Browser audio" toggle (app.js, persisted in localStorage):
+  // muting here silences only THIS browser's playback; the transport,
+  // playhead and host audio are unaffected. Useful when the host machine
+  // plays the audio (Host audio) and this browser runs on the same machine,
+  // or on an iPad that shouldn't make sound.
+  let muted = false;
 
   function ensureCtx() {
     if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -59,6 +65,7 @@ const AudioEngine = (() => {
     monoMergeGain.channelCount = 1;
     monoMergeGain.channelCountMode = 'explicit';
     monoMergeGain.channelInterpretation = 'speakers';
+    monoMergeGain.gain.value = muted ? 0 : 1;
     monoMergeGain.connect(ctx.destination);
     return monoMergeGain;
   }
@@ -184,7 +191,13 @@ const AudioEngine = (() => {
     if (wasPlaying) play(pos);
   }
 
+  function setMuted(m) {
+    muted = !!m;
+    if (monoMergeGain) monoMergeGain.gain.value = muted ? 0 : 1;
+  }
+
   return {
+    setMuted,
     ensureCtx, loadClip, setClipStartTime, unloadClip, unloadTrack, getClipBuffer, longestDuration,
     currentPosition, play, pause, stop, gotoPosition,
     get isPlaying() { return playing; },

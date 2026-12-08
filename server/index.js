@@ -32,6 +32,7 @@ const { evaluateCurve, splicePoints, computeMoveCommands } = require('./curve');
 // in case a future pass wants an opt-in simplify/export step.
 const { SerialLink } = require('./serial-link');
 const { PlaybackService } = require('./playback-service');
+const { TransportAudio } = require('./transport-audio');
 const audioDevices = require('./audio-devices');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 7890;
@@ -522,10 +523,25 @@ const nodeTable = new Map(); // nodeId -> {x,y,relay,age_ms,lastSeen}
 // ---------------------------------------------------------------------------
 const playbackService = new PlaybackService(serialLink);
 
+// Host audio for the GUI transport (see server/transport-audio.js): plays
+// the project on this machine's configured audio output while the GUI
+// transport plays, so audio comes out of the host alongside the motors even
+// when the GUI runs on an iPad. Shared by every connected client.
+const transportAudio = new TransportAudio({
+  audioDir: (projectId) => store.projectAudioDir(projectId),
+  serviceRunning: () => playbackService.isRunning,
+  onState: (state) => broadcast({ type: 'host_audio', ...state }),
+});
+function transportPositionNow() {
+  if ((transport.state !== 'playing' && transport.state !== 'recording') || !transport.playStartedAtMs) return transport.position;
+  return transport.position + (Date.now() - transport.playStartedAtMs) / 1000;
+}
+
 app.post('/api/playback-service/start', async (req, res) => {
   try {
     const doc = store.loadProject(req.body.projectId);
     if (!doc) return res.status(404).json({ error: 'project not found' });
+    await transportAudio.stop(); // the service takes over the audio output
     await playbackService.start(req.body.projectId);
     res.json(playbackService.status());
   } catch (e) {
@@ -998,6 +1014,7 @@ function broadcast(msg) {
 
 wss.on('connection', (ws) => {
   ws.send(JSON.stringify({ type: 'hello', transport: publicTransportState() }));
+  ws.send(JSON.stringify({ type: 'host_audio', ...transportAudio.status() }));
 
   ws.on('message', (raw) => {
     let msg;
@@ -1040,6 +1057,7 @@ function handleWsMessage(msg, ws) {
             transport.trackFlags.set(track.id, { armed: !!track.armed, muted: !!track.muted });
           }
         }
+        transportAudio.prerender(doc);
       }
       broadcast({ type: 'transport', ...publicTransportState() });
       break;
@@ -1083,6 +1101,14 @@ function handleWsMessage(msg, ws) {
       // for serial ticking + recording timestamps without drifting.
       transport.position = msg.position;
       transport.playStartedAtMs = Date.now();
+      if (transport.state === 'playing' || transport.state === 'recording') {
+        transportAudio.sync(currentDoc(), msg.position).catch(() => {});
+      }
+      break;
+    }
+    case 'set_host_audio': {
+      const playing = transport.state === 'playing' || transport.state === 'recording';
+      transportAudio.setEnabled(!!msg.enabled, { playing, doc: currentDoc(), positionNow: transportPositionNow }).catch(() => {});
       break;
     }
     case 'play': {
@@ -1120,6 +1146,7 @@ function handleWsMessage(msg, ws) {
           }
         }
       }
+      transportAudio.play(currentDoc(), transportPositionNow).catch(() => {});
       broadcast({ type: 'transport', ...publicTransportState() });
       break;
     }
@@ -1127,6 +1154,7 @@ function handleWsMessage(msg, ws) {
       finalizeRecorders();
       transport.position = msg.position !== undefined ? msg.position : transport.position;
       transport.state = 'paused';
+      transportAudio.stop().then(() => transportAudio.prerender(currentDoc())).catch(() => {});
       broadcast({ type: 'transport', ...publicTransportState() });
       break;
     }
@@ -1135,16 +1163,21 @@ function handleWsMessage(msg, ws) {
       finalizeRecorders();
       transport.position = msg.position !== undefined ? msg.position : transport.position;
       transport.state = 'stopped';
+      transportAudio.stop().then(() => transportAudio.prerender(currentDoc())).catch(() => {});
       broadcast({ type: 'transport', ...publicTransportState() });
       break;
     }
     case 'goto_start': {
       transport.position = 0;
+      transport.playStartedAtMs = Date.now(); // a jump while playing restarts the elapsed-time clock from here
+      if (transport.state === 'playing' || transport.state === 'recording') transportAudio.sync(currentDoc(), 0).catch(() => {});
       broadcast({ type: 'transport', ...publicTransportState() });
       break;
     }
     case 'goto_end': {
       transport.position = msg.end || transport.position;
+      transport.playStartedAtMs = Date.now();
+      if (transport.state === 'playing' || transport.state === 'recording') transportAudio.sync(currentDoc(), transport.position).catch(() => {});
       broadcast({ type: 'transport', ...publicTransportState() });
       break;
     }
