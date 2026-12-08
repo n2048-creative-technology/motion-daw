@@ -1437,7 +1437,7 @@ verification effort was capped in favor of the recording/editing GUI:
 - `curl` confirmed `/`, `/js/app.js`, `/css/style.css` all return `200`.
 - Full project round trip via REST: created a project, added a real audio
   track using
-  `audios/YASI speaker 1 voices Olga_lite 1MIX2_SPEAKER 1 VOICES.wav`
+  `audios/YASI speaker 1 voices [redacted] 1MIX2_SPEAKER 1 VOICES.wav`
   (copied into `projects/audio/<id>/`, confirmed the **original file's
   md5sum unchanged** afterward), added 8 motion tracks (confirming the cap
   — a 9th request returned `400 {"error":"max 8 motion tracks"}`), set
