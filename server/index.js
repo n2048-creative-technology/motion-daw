@@ -720,6 +720,11 @@ function handleIncomingMidiCc(msg) {
   broadcast({ type: 'midi_cc', ...msg });
   lastKnownMidiValue.set(bindingKey(msg), msg.value);
 
+  // Stopped/paused: a bound fader drives its hardware target directly (the
+  // serial ticker only runs while playing, so otherwise nothing at all
+  // reached the motors). Found with tools/virtual-esp32.js.
+  if (transport.state !== 'playing' && transport.state !== 'recording') driveIdleHardware(msg);
+
   if (learnArmed) {
     const doc = store.loadProject(learnArmed.projectId);
     if (doc) {
@@ -814,6 +819,67 @@ function handleIncomingMidiCc(msg) {
       rec.pending = null; // superseded by this newer, accepted sample
       acceptRecorderSample(rec, t, value, nowMs);
     }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// LIVE FADER -> HARDWARE WHILE STOPPED
+// ---------------------------------------------------------------------------
+// mixer.js has always documented that dragging a fader when not recording
+// "drives live hardware", but moves were only ever sent by
+// startSerialTicker(), which does nothing unless the transport is playing.
+// While playing, tracks follow their automation (DAW semantics) and an
+// armed+recording track follows the live fader via rec.liveValue; this
+// covers the remaining case: stopped/paused, so you can position a servo by
+// hand. Throttled to 30 moves/s per CC with a trailing send, so the final
+// position of a gesture always goes out.
+const IDLE_DRIVE_INTERVAL_MS = 1000 / 30;
+const idleDrive = new Map(); // bindingKey -> { lastSentAt, pending, timer }
+
+function driveIdleHardware(msg) {
+  if (!serialLink.isOpen) return;
+  const key = bindingKey(msg);
+  const st = idleDrive.get(key) || { lastSentAt: 0, pending: null, timer: null };
+  idleDrive.set(key, st);
+  const now = Date.now();
+  if (now - st.lastSentAt >= IDLE_DRIVE_INTERVAL_MS) {
+    st.pending = null;
+    st.lastSentAt = now;
+    sendIdleMoves(msg);
+    return;
+  }
+  st.pending = msg;
+  if (!st.timer) {
+    st.timer = setTimeout(() => {
+      st.timer = null;
+      const m = st.pending;
+      st.pending = null;
+      if (!m || transport.state === 'playing' || transport.state === 'recording') return;
+      st.lastSentAt = Date.now();
+      sendIdleMoves(m);
+    }, IDLE_DRIVE_INTERVAL_MS - (now - st.lastSentAt));
+  }
+}
+
+function sendIdleMoves(msg) {
+  const doc = currentDoc();
+  if (!doc || !serialLink.isOpen) return;
+  const byNode = new Map();
+  for (const track of doc.motionTracks || []) {
+    const b = track.midiBinding;
+    if (!b || b.device !== msg.device || b.channel !== msg.channel || b.controller !== msg.controller) continue;
+    if (!track.hardwareTarget || track.hardwareTarget.nodeId === undefined) continue;
+    const flags = transport.trackFlags.get(track.id);
+    if (flags ? flags.muted : track.muted) continue;
+    const value = track.min + (msg.value / 127) * (track.max - track.min);
+    const entry = byNode.get(track.hardwareTarget.nodeId) || { node: track.hardwareTarget.nodeId };
+    if (track.hardwareTarget.axis === 'x') entry.x = value;
+    else if (track.hardwareTarget.axis === 'y') entry.y = value;
+    else if (track.hardwareTarget.axis === 'relay') entry.relay = value > (track.min + track.max) / 2;
+    byNode.set(track.hardwareTarget.nodeId, entry);
+  }
+  for (const cmd of byNode.values()) {
+    try { serialLink.move(cmd); } catch (e) { /* not connected */ }
   }
 }
 

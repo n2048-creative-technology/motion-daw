@@ -14,6 +14,8 @@
  */
 process.env.PORT = process.env.PORT || '7897';
 process.env.HTTPS_PORT = process.env.HTTPS_PORT || '7896';
+// keep test projects out of the real projects/ folder
+process.env.PROJECTS_DIR = process.env.PROJECTS_DIR || require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'webdaw-test-'));
 const assert = require('assert');
 const WebSocket = require('ws');
 const store = require('../server/project-store');

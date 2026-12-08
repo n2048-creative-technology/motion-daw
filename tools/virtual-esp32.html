@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Virtual ESP32 monitor</title>
+<style>
+  :root { --bg:#14161a; --panel:#1d2026; --line:#2c313a; --text:#e6e8eb; --dim:#8b929c; --ok:#4ec98a; --warn:#e8b04b; --bad:#e66262; --x:#4e9af1; --y:#d77be8; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:12px 20px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:1; }
+  header h1 { font-size:16px; margin:0; font-weight:600; }
+  .pill { padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; background:var(--line); color:var(--dim); }
+  .pill.ok { background:rgba(78,201,138,.15); color:var(--ok); }
+  .pill.warn { background:rgba(232,176,75,.15); color:var(--warn); }
+  .pill.bad { background:rgba(230,98,98,.15); color:var(--bad); }
+  .stat { color:var(--dim); font-variant-numeric:tabular-nums; }
+  .stat b { color:var(--text); }
+  main { padding:16px; display:grid; gap:16px; }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px 14px; }
+  section h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--dim); margin:0 0 10px; font-weight:600; }
+  #diag ul { margin:0; padding-left:18px; }
+  #diag li { margin:2px 0; }
+  .warnText { color:var(--warn); }
+  .badText { color:var(--bad); }
+  .okText { color:var(--ok); }
+  #nodes { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:12px; }
+  .node { border:1px solid var(--line); border-radius:6px; padding:10px; transition:border-color .2s; }
+  .node.live { border-color:var(--ok); }
+  .node .top { display:flex; justify-content:space-between; align-items:baseline; margin-bottom:6px; }
+  .node .name { font-weight:600; }
+  .node .age { font-size:12px; color:var(--dim); font-variant-numeric:tabular-nums; }
+  .axis { display:grid; grid-template-columns:16px 1fr 64px; gap:8px; align-items:center; margin:4px 0; font-variant-numeric:tabular-nums; }
+  .bar { height:10px; background:var(--line); border-radius:5px; overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; border-radius:5px; }
+  .axis .val { text-align:right; }
+  .tracks { font-size:12px; color:var(--dim); margin-top:4px; }
+  canvas { width:100%; height:60px; display:block; margin-top:6px; background:#111317; border-radius:4px; }
+  #log { font:12px/1.5 ui-monospace, monospace; max-height:280px; overflow:auto; white-space:pre; }
+  #log .move { color:var(--text); }
+  #log .cmd { color:var(--warn); }
+  #log .raw { color:var(--bad); }
+  #log .history { color:var(--dim); }
+  #log .t { color:var(--dim); }
+  .row { display:flex; gap:10px; align-items:center; }
+  button { background:var(--line); color:var(--text); border:0; border-radius:4px; padding:4px 10px; cursor:pointer; }
+  .hint { color:var(--dim); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Virtual ESP32</h1>
+  <span id="linkPill" class="pill">…</span>
+  <span id="transportPill" class="pill">transport: ?</span>
+  <span class="stat"><b id="rate">0</b> moves/s</span>
+  <span class="stat"><b id="total">0</b> moves received</span>
+  <span class="stat" id="portPath"></span>
+</header>
+<main>
+  <section id="diag"><h2>Checks</h2><ul id="diagList"><li>connecting…</li></ul></section>
+  <section><h2>What the Master received, per node</h2><div id="nodes"></div>
+    <p class="hint">Values are decoded from the serial lines that actually arrived here. While the transport (or the playback service) plays, every targeted track is sent at 20 moves/s per node; while stopped/paused, dragging a bound fader sends its value directly (up to 30/s).</p></section>
+  <section>
+    <div class="row"><h2 style="margin:0">Serial lines received</h2><button id="pauseBtn">Pause</button><button id="clearBtn">Clear</button><span class="hint">node-list polls (every 2 s) hidden</span></div>
+    <div id="log"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let state = null, config = null, project = null, transport = null, paused = false;
+const nodeEls = new Map();
+
+function fmtAge(ms) { if (ms == null) return 'never'; if (ms < 1000) return `${ms} ms ago`; if (ms < 60000) return `${(ms / 1000).toFixed(1)} s ago`; return `${Math.round(ms / 60000)} min ago`; }
+function esc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+// tracks targeting each node/axis in the DAW's current project
+function tracksFor(nodeId) {
+  if (!project) return [];
+  return project.motionTracks.filter((t) => t.hardwareTarget && t.hardwareTarget.nodeId === nodeId);
+}
+function rangeFor(nodeId, axis) {
+  const t = tracksFor(nodeId).find((tr) => tr.hardwareTarget.axis === axis);
+  return t ? [t.min, t.max] : [0, 180];
+}
+
+function nodeCard(id) {
+  if (nodeEls.has(id)) return nodeEls.get(id);
+  const div = document.createElement('div');
+  div.className = 'node';
+  div.innerHTML = `<div class="top"><span class="name">Node ${id}</span><span class="age"></span></div>
+    <div class="axis"><span style="color:var(--x)">x</span><div class="bar"><i style="background:var(--x)"></i></div><span class="val">–</span></div>
+    <div class="axis"><span style="color:var(--y)">y</span><div class="bar"><i style="background:var(--y)"></i></div><span class="val">–</span></div>
+    <div class="axis relay"><span>r</span><span class="hint">relay</span><span class="val">–</span></div>
+    <canvas width="520" height="120"></canvas><div class="tracks"></div>`;
+  $('nodes').appendChild(div);
+  const els = { div, age: div.querySelector('.age'), axes: div.querySelectorAll('.axis'), canvas: div.querySelector('canvas'), tracks: div.querySelector('.tracks') };
+  nodeEls.set(id, els);
+  return els;
+}
+
+function drawSpark(canvas, history, nodeId) {
+  const ctx = canvas.getContext('2d'), w = canvas.width, h = canvas.height, now = Date.now(), span = 15000;
+  ctx.clearRect(0, 0, w, h);
+  for (const [axis, color] of [['x', '#4e9af1'], ['y', '#d77be8']]) {
+    const [lo, hi] = rangeFor(nodeId, axis);
+    ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
+    let started = false;
+    for (const p of history) {
+      if (p[axis] == null) continue;
+      const x = w - ((now - p.t) / span) * w;
+      const y = h - 4 - ((p[axis] - lo) / ((hi - lo) || 1)) * (h - 8);
+      if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+}
+
+function render() {
+  if (!state) return;
+  const now = Date.now();
+  $('rate').textContent = state.movesPerSec;
+  $('total').textContent = state.totalMoves;
+  const link = $('linkPill');
+  link.className = 'pill ' + (state.serverConnected ? 'ok' : 'bad');
+  link.textContent = state.serverConnected ? 'DAW server connected to this port' : 'DAW server NOT connected';
+  const ids = new Set([...state.emulatedNodes, ...state.nodes.map((n) => n.id)]);
+  for (const id of [...ids].sort((a, b) => a - b)) {
+    const n = state.nodes.find((x) => x.id === id) || { x: null, y: null, relay: null, lastAt: null, history: [] };
+    const els = nodeCard(id);
+    const age = n.lastAt ? now - n.lastAt : null;
+    els.div.classList.toggle('live', age !== null && age < 500);
+    els.age.textContent = fmtAge(age);
+    ['x', 'y'].forEach((axis, i) => {
+      const v = n[axis], [lo, hi] = rangeFor(id, axis);
+      els.axes[i].querySelector('i').style.width = v == null ? '0' : `${Math.max(0, Math.min(100, ((v - lo) / ((hi - lo) || 1)) * 100))}%`;
+      els.axes[i].querySelector('.val').textContent = v == null ? '–' : v.toFixed(2);
+    });
+    els.axes[2].querySelector('.val').textContent = n.relay == null ? '–' : (n.relay ? 'ON' : 'off');
+    drawSpark(els.canvas, n.history, id);
+    const tr = tracksFor(id);
+    els.tracks.textContent = tr.length ? 'tracks: ' + tr.map((t) => `${t.name} → ${t.hardwareTarget.axis}`).join(', ') : 'no track targets this node';
+  }
+  renderDiag();
+}
+
+function renderDiag() {
+  const items = [];
+  if (!state.serverConnected) {
+    items.push(`<li class="badText">The DAW server isn't connected to the virtual port. In the GUI: 🎛 MIDI/HW → refresh ports → pick <b>${esc(config ? config.portPath : 'Virtual ESP32')}</b> (Virtual ESP32) → Connect.</li>`);
+  } else {
+    items.push(`<li class="okText">DAW server is connected (it polls the node list every 2 s; the last poll arrived here).</li>`);
+  }
+  if (transport === null) items.push(`<li class="warnText">Can't reach the DAW server's WebSocket at ${esc(dawWsUrl())} for transport state.</li>`);
+  else if (!transport.projectId) items.push(`<li class="warnText">No project is open in the GUI.</li>`);
+  if (project) {
+    const targeted = project.motionTracks.filter((t) => t.hardwareTarget && t.hardwareTarget.nodeId !== undefined);
+    const untargeted = project.motionTracks.filter((t) => !t.hardwareTarget || t.hardwareTarget.nodeId === undefined);
+    const muted = targeted.filter((t) => t.muted);
+    items.push(`<li>Project <b>${esc(project.name)}</b>: ${targeted.length} of ${project.motionTracks.length} motion tracks have a hardware target.</li>`);
+    if (untargeted.length) items.push(`<li class="${targeted.length ? 'warnText' : 'badText'}">No hardware target (never sent to serial): ${untargeted.map((t) => esc(t.name)).join(', ')}. Set one in the track's edit dialog (Node + Axis).</li>`);
+    if (muted.length) items.push(`<li class="warnText">Muted (not sent): ${muted.map((t) => esc(t.name)).join(', ')}.</li>`);
+    const unknown = targeted.filter((t) => !state.emulatedNodes.includes(t.hardwareTarget.nodeId));
+    if (unknown.length) items.push(`<li class="warnText">Targets a node this virtual Master doesn't emulate (still shown below): ${unknown.map((t) => `${esc(t.name)} → node ${t.hardwareTarget.nodeId}`).join(', ')}.</li>`);
+  }
+  if (transport && transport.projectId) {
+    const playing = transport.state === 'playing' || transport.state === 'recording';
+    if (!playing) items.push(`<li class="hint">Transport is ${esc(transport.state)}: automation is only sent while playing (press Play); dragging a bound fader sends its value right away.</li>`);
+    else if (state.serverConnected && state.movesPerSec === 0) items.push(`<li class="badText">Transport is ${esc(transport.state)} but no moves are arriving.</li>`);
+    else if (state.movesPerSec > 0) items.push(`<li class="okText">Receiving ${state.movesPerSec} moves/s while ${esc(transport.state)}.</li>`);
+  }
+  $('diagList').innerHTML = items.join('');
+}
+
+function addLog(ev) {
+  if (paused) return;
+  const log = $('log');
+  const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+  const d = new Date(ev.t);
+  const ts = d.toLocaleTimeString([], { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+  const div = document.createElement('div');
+  div.className = ev.kind;
+  div.innerHTML = `<span class="t">${ts}</span>  ${esc(ev.line)}${ev.error ? '  ← ' + esc(ev.error) : ''}`;
+  log.appendChild(div);
+  while (log.children.length > 300) log.removeChild(log.firstChild);
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+// ---- live data from the virtual Master ----
+const es = new EventSource('/events');
+es.addEventListener('config', (e) => { config = JSON.parse(e.data); $('portPath').textContent = config.portPath; connectDaw(); });
+es.addEventListener('state', (e) => { state = JSON.parse(e.data); render(); });
+es.addEventListener('line', (e) => addLog(JSON.parse(e.data)));
+
+// ---- transport + project from the DAW server ----
+function dawWsUrl() {
+  const u = new URL(config.dawServer);
+  // viewed from another device (e.g. an iPad): the DAW server is on the same host as this page
+  if (u.hostname === 'localhost' || u.hostname === '127.0.0.1') u.hostname = location.hostname;
+  return `${u.protocol === 'https:' ? 'wss:' : 'ws:'}//${u.host}/ws`;
+}
+let loadedProjectId = null;
+async function loadProject(id) {
+  if (!id) { project = null; loadedProjectId = null; return; }
+  try {
+    const r = await fetch(`/daw/api/projects/${encodeURIComponent(id)}`);
+    if (r.ok) { project = await r.json(); loadedProjectId = id; }
+  } catch (e) { /* retried on the next transport message */ }
+}
+function connectDaw() {
+  let ws;
+  try { ws = new WebSocket(dawWsUrl()); } catch (e) { setTimeout(connectDaw, 3000); return; }
+  ws.onmessage = (m) => {
+    const msg = JSON.parse(m.data);
+    const t = msg.type === 'hello' ? msg.transport : msg.type === 'transport' ? msg : null;
+    if (t) {
+      transport = t;
+      $('transportPill').textContent = `transport: ${t.state}`;
+      $('transportPill').className = 'pill ' + (t.state === 'playing' || t.state === 'recording' ? 'ok' : '');
+      if (t.projectId !== loadedProjectId) loadProject(t.projectId);
+    }
+    if (msg.type === 'recording_finalized' || msg.type === 'project_reverted') loadProject(loadedProjectId);
+  };
+  ws.onclose = () => { transport = null; setTimeout(connectDaw, 2000); };
+}
+// pick up track edits (hardware target changes) made in the GUI
+setInterval(() => { if (loadedProjectId) loadProject(loadedProjectId); }, 3000);
+
+$('pauseBtn').onclick = () => { paused = !paused; $('pauseBtn').textContent = paused ? 'Resume' : 'Pause'; };
+$('clearBtn').onclick = () => { $('log').innerHTML = ''; };
+</script>
+</body>
+</html>

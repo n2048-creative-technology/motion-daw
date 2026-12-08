@@ -10,7 +10,9 @@
  */
 
 const EventEmitter = require('events');
+const fs = require('fs');
 const protocol = require('./protocol');
+const { VIRTUAL_PORT_PATH } = require('./virtual-port');
 
 const BAUD_RATE = 115200;
 
@@ -31,13 +33,19 @@ class SerialLink extends EventEmitter {
   static async listPorts() {
     const { SerialPort } = require('serialport');
     const ports = await SerialPort.list();
-    return ports.map((p) => ({
+    const list = ports.map((p) => ({
       path: p.path,
       manufacturer: p.manufacturer || null,
       vendorId: p.vendorId || null,
       productId: p.productId || null,
       serialNumber: p.serialNumber || null,
     }));
+    // tools/virtual-esp32.js (a fake Master + monitor on a PTY) — listed
+    // only while it's running; PTYs never appear in SerialPort.list().
+    if (fs.existsSync(VIRTUAL_PORT_PATH)) {
+      list.unshift({ path: VIRTUAL_PORT_PATH, manufacturer: 'Virtual ESP32 — tools/virtual-esp32.js', vendorId: null, productId: null, serialNumber: null });
+    }
+    return list;
   }
 
   async connect(path) {

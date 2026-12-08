@@ -136,6 +136,29 @@ Without them, audio-output-device listing returns empty and the
 headless service simply runs motion-only, same as before this feature
 existed — no hard failure.
 
+## Testing without hardware: virtual ESP32 + monitor
+
+To check that fader moves and automation really leave this machine over
+serial when no ESP32/servos are attached:
+
+```bash
+npm run virtual-esp32        # needs socat; monitor at http://localhost:7880
+```
+
+It creates a virtual serial cable (socat PTY pair) and plays the Master
+board on one end. In the GUI, **🎛 MIDI/HW → refresh → "Virtual ESP32" →
+Connect**. The monitor page (also reachable from an iPad at
+`http://<host>:7880`) shows, per node, the x/y/relay values decoded from
+the serial lines that actually arrived, with 15 s history, moves/s, the
+raw line log, and checks for the usual reasons nothing arrives (not
+connected, no project open, transport stopped, tracks with no hardware
+target or muted). Options: `--nodes 1,2,3`, `--port`, `--server`.
+
+What gets sent: while playing, every motion track with a hardware target
+(node + axis, set in the track's edit dialog) at 20 moves/s per node;
+while recording, armed tracks follow the live fader; while stopped or
+paused, dragging a bound fader sends its value directly.
+
 ## Running as a boot service (systemd)
 
 For an unattended installation (Raspberry Pi behind the artwork,

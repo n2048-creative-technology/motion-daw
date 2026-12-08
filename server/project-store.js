@@ -54,9 +54,13 @@ const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 
-const DATA_DIR = path.join(__dirname, '..', 'projects', 'data');
-const AUDIO_DIR = path.join(__dirname, '..', 'projects', 'audio');
-const EXPORTS_DIR = path.join(__dirname, '..', 'projects', 'exports');
+// PROJECTS_DIR overrides the projects/ root (data/, audio/, exports/). The
+// test suite points it at a temp dir so test runs never leave projects in
+// the real project list.
+const PROJECTS_ROOT = process.env.PROJECTS_DIR || path.join(__dirname, '..', 'projects');
+const DATA_DIR = path.join(PROJECTS_ROOT, 'data');
+const AUDIO_DIR = path.join(PROJECTS_ROOT, 'audio');
+const EXPORTS_DIR = path.join(PROJECTS_ROOT, 'exports');
 
 for (const dir of [DATA_DIR, AUDIO_DIR, EXPORTS_DIR]) {
   fs.mkdirSync(dir, { recursive: true });
