@@ -142,6 +142,10 @@ const Timeline = (() => {
   // trackId+pointId here survives across render() rebuilds.
   let lastTapTrackId = null, lastTapPointId = null, lastTapTimeMs = 0;
   const DOUBLE_TAP_MS = 350;
+  // Same double-tap-detection pattern as above, for audio clips (see
+  // clipDragRelease()'s own comment) — separate state since clips are
+  // keyed by clip id alone, not a track+point id pair.
+  let lastClipTapId = null, lastClipTapTimeMs = 0;
 
   function notifySelectionChange() { if (onSelectionChange) onSelectionChange(); }
   function isSelected(trackId, pointId) {
@@ -549,6 +553,24 @@ const Timeline = (() => {
       if (moved) {
         AudioEngine.setClipStartTime(clip.id, clip.startTime);
         onChange('audio-clip-move', trackId, { clipId, startTime: clip.startTime });
+        lastClipTapId = null; // a drag never counts as part of a double-tap sequence
+      } else {
+        // "When double clicking or tapping on an audio clip" — touch has
+        // no native dblclick event the way mouse does, so a double-TAP
+        // is detected manually here: two releases with zero movement on
+        // the SAME clip within DOUBLE_TAP_MS of each other. Mirrors the
+        // existing motion-point double-tap pattern (lastTapTrackId/
+        // lastTapPointId/lastTapTimeMs above) but keyed by clip id since
+        // clips have no separate track+point id pair to key by.
+        const now = Date.now();
+        const isDoubleTap = lastClipTapId === clipId && (now - lastClipTapTimeMs) < DOUBLE_TAP_MS;
+        if (isDoubleTap) {
+          lastClipTapId = null;
+          openClipInfoModal(trackId, clipId);
+        } else {
+          lastClipTapId = clipId;
+          lastClipTapTimeMs = now;
+        }
       }
     }
     window.addEventListener('mousemove', (e) => clipDragMoveTo(e.clientX));
@@ -1222,7 +1244,7 @@ const Timeline = (() => {
       const handle = document.createElement('div');
       handle.className = 'clip-drag-handle';
       handle.dataset.clipId = clip.id;
-      handle.title = `${clip.fileName || ''} — drag to reposition, double-click to delete this clip`;
+      handle.title = `${clip.fileName || ''} — drag to reposition, double-click/tap for clip info`;
       handle.style.left = xOffset + 'px';
       handle.style.width = clipWidthPx + 'px';
       handle.style.height = headH + 'px';
@@ -1238,7 +1260,7 @@ const Timeline = (() => {
       }, { passive: false });
       handle.addEventListener('dblclick', (e) => {
         e.stopPropagation(); // don't also trigger the lane's own dblclick-adds-a-marker handler below
-        if (confirm(`Delete this clip (${clip.fileName || 'audio segment'})?`)) onChange('audio-clip-delete', track.id, { clipId: clip.id });
+        openClipInfoModal(track.id, clip.id);
       });
     }
 
@@ -1740,6 +1762,74 @@ const Timeline = (() => {
       closeAllModals();
       render();
     };
+  }
+
+  // ---- Clip info modal ("when double clicking or tapping on an audio
+  // clip, I want to open a floating modal menu that shows information
+  // about the clip, and allows to set the start position, track, and
+  // an option to remove it, or duplicate it") ----
+  // Opened by a clip handle's own dblclick (mouse) or double-tap
+  // (touch, detected manually in clipDragRelease() above — no native
+  // dblclick event exists for touch). Reuses the SAME shared
+  // #modalBackdrop / openModal() / closeAllModals() app.js globals as
+  // openTrackEditModal() just above, for identical Escape/backdrop-
+  // click/one-modal-at-a-time behavior across every modal in the app.
+  function openClipInfoModal(trackId, clipId) {
+    const track = (project.audioTracks || []).find((t) => t.id === trackId);
+    const clip = track && (track.clips || []).find((c) => c.id === clipId);
+    if (!track || !clip) return;
+
+    openModal('clipInfoModal');
+
+    const buf = AudioEngine.getClipBuffer(clipId);
+    document.getElementById('ciFileName').textContent = clip.fileName || '(no file)';
+    document.getElementById('ciDuration').textContent = buf
+      ? `Duration: ${buf.duration.toFixed(2)}s`
+      : 'Duration: (audio not loaded)';
+
+    const startInput = document.getElementById('ciStartTime');
+    startInput.value = clip.startTime.toFixed(2);
+
+    // Track dropdown: every audio track on the project, current track
+    // pre-selected — lets the user retarget the clip to a different
+    // hardware output channel ("every audio track corresponds to a
+    // specific hardware audio output channel", from the original
+    // multi-clip request) directly from this same modal instead of a
+    // separate drag-and-drop-between-lanes gesture that doesn't really
+    // exist in this UI anyway.
+    const trackSelect = document.getElementById('ciTrack');
+    trackSelect.innerHTML = (project.audioTracks || [])
+      .map((t) => `<option value="${t.id}"${t.id === trackId ? ' selected' : ''}>${escapeHtmlLocal(t.name)}</option>`)
+      .join('');
+
+    document.getElementById('ciApply').onclick = () => {
+      const newStartTime = Math.max(0, Number(startInput.value) || 0);
+      const newTrackId = trackSelect.value;
+      onChange('audio-clip-update', trackId, {
+        clipId,
+        startTime: newStartTime,
+        destTrackId: newTrackId !== trackId ? newTrackId : undefined,
+      });
+      closeAllModals();
+    };
+
+    document.getElementById('ciDuplicate').onclick = () => {
+      onChange('audio-clip-duplicate', trackId, { clipId });
+      closeAllModals();
+    };
+
+    document.getElementById('ciRemove').onclick = () => {
+      if (!confirm(`Delete this clip (${clip.fileName || 'audio segment'})?`)) return;
+      onChange('audio-clip-delete', trackId, { clipId });
+      closeAllModals();
+    };
+  }
+
+  // Minimal local HTML-escape — app.js already has its own escapeHtml()
+  // but it isn't exported/shared with this module, and pulling in a
+  // whole shared-utils file for one function isn't worth it here.
+  function escapeHtmlLocal(s) {
+    return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
   }
 
   function renderMarkers(lane, track, totalWidth, kind) {

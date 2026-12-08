@@ -408,6 +408,80 @@ function deleteClip(doc, trackId, clipId) {
   track.clips = (track.clips || []).filter((c) => c.id !== clipId);
 }
 
+// "Set the ... track" from the clip info modal — moves an existing clip
+// from one audio track to another. The underlying audio FILE never
+// moves or gets renamed (every clip's file already lives in the same
+// shared projectAudioDir() regardless of which track references it, so
+// there is no actual file-path dependency on track membership) — this
+// is purely a JSON-level move of the clip object from one track's
+// clips[] array to another's, same object/id/startTime preserved.
+function moveClip(doc, srcTrackId, clipId, destTrackId) {
+  if (srcTrackId === destTrackId) {
+    // No-op move (modal submitted with the track dropdown left
+    // unchanged) — still validate the clip/track exist so callers get a
+    // consistent error either way, but there's nothing to actually do.
+    const track = doc.audioTracks.find((t) => t.id === srcTrackId);
+    if (!track) throw new Error('track not found');
+    const clip = (track.clips || []).find((c) => c.id === clipId);
+    if (!clip) throw new Error('clip not found');
+    return clip;
+  }
+  const srcTrack = doc.audioTracks.find((t) => t.id === srcTrackId);
+  if (!srcTrack) throw new Error('source track not found');
+  const destTrack = doc.audioTracks.find((t) => t.id === destTrackId);
+  if (!destTrack) throw new Error('destination track not found');
+  const idx = (srcTrack.clips || []).findIndex((c) => c.id === clipId);
+  if (idx === -1) throw new Error('clip not found');
+  const [clip] = srcTrack.clips.splice(idx, 1);
+  if (!Array.isArray(destTrack.clips)) destTrack.clips = [];
+  destTrack.clips.push(clip);
+  return clip;
+}
+
+// "An option to ... duplicate it" — copies both the clip's backing
+// audio file on disk (new UUID-prefixed filename, same bytes — keeps
+// deleteClip()'s per-clip-not-per-track file ownership invariant: two
+// clips must NEVER share one file, or deleting one would silently
+// corrupt the other, same reasoning as the original clip-model
+// migration's own file-naming comment) AND its clip entry (new id,
+// SAME startTime — placed directly on top of the original; the user
+// drags it to wherever they actually want the duplicate, exactly like
+// a newly-added clip's own "appears at a sensible default, drag it"
+// pattern elsewhere in this file). targetTrackId defaults to the same
+// track the original clip is on, but can differ (duplicate ACROSS
+// tracks in one step, rather than duplicate-then-separately-move).
+function duplicateClip(doc, trackId, clipId, targetTrackId) {
+  const track = doc.audioTracks.find((t) => t.id === trackId);
+  if (!track) throw new Error('track not found');
+  const clip = (track.clips || []).find((c) => c.id === clipId);
+  if (!clip) throw new Error('clip not found');
+  const destTrackId = targetTrackId || trackId;
+  const destTrack = doc.audioTracks.find((t) => t.id === destTrackId);
+  if (!destTrack) throw new Error('destination track not found');
+
+  let newFileName = clip.fileName;
+  if (clip.fileName) {
+    const dir = projectAudioDir(doc.id);
+    const srcPath = path.join(dir, clip.fileName);
+    newFileName = `${uuidv4()}-${clip.fileName.replace(/^[0-9a-f-]{36}-/i, '')}`; // strip a pre-existing UUID prefix if present, so names don't grow a new prefix every duplicate-of-a-duplicate
+    const destPath = path.join(dir, newFileName);
+    try {
+      if (fs.existsSync(srcPath)) fs.copyFileSync(srcPath, destPath);
+    } catch (e) {
+      throw new Error('failed to copy clip audio file: ' + e.message);
+    }
+  }
+  const newClip = {
+    id: uuidv4(),
+    fileName: newFileName,
+    filePath: newFileName,
+    startTime: clip.startTime,
+  };
+  if (!Array.isArray(destTrack.clips)) destTrack.clips = [];
+  destTrack.clips.push(newClip);
+  return newClip;
+}
+
 function replaceAudioTrackFile(doc, trackId, fileName) {
   const track = doc.audioTracks.find((t) => t.id === trackId);
   if (!track) throw new Error('track not found');
@@ -537,6 +611,8 @@ module.exports = {
   addClip,
   updateClip,
   deleteClip,
+  moveClip,
+  duplicateClip,
   reorderTracks,
   addMotionTrack,
   findMotionTrack,

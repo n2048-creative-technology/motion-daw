@@ -243,6 +243,42 @@ app.delete('/api/projects/:id/audio-tracks/:trackId/clips/:clipId', (req, res) =
   }
 });
 
+// "Set ... [the] track" — moves a clip from req.params.trackId to
+// body.trackId. Floating clip-info modal's own "Track" dropdown is the
+// only caller today, but this is its own route (not folded into the
+// existing PATCH clip route above) since changing a clip's OWNING
+// TRACK is conceptually different from patching one of its own fields
+// (startTime/fileName) — it mutates TWO tracks' clips[] arrays, not one.
+app.post('/api/projects/:id/audio-tracks/:trackId/clips/:clipId/move', (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  try {
+    if (!req.body.trackId) return res.status(400).json({ error: 'trackId required' });
+    const clip = store.moveClip(doc, req.params.trackId, req.params.clipId, req.body.trackId);
+    store.saveProject(doc);
+    res.json(clip);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+// "An option to ... duplicate it" — body.trackId is OPTIONAL (defaults
+// to the same track as the original, see duplicateClip()'s own
+// comment) so the modal's Duplicate button works with zero extra
+// clicks, but a future "duplicate to a different track" affordance
+// could reuse this exact route unchanged.
+app.post('/api/projects/:id/audio-tracks/:trackId/clips/:clipId/duplicate', (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  try {
+    const clip = store.duplicateClip(doc, req.params.trackId, req.params.clipId, req.body.trackId || null);
+    store.saveProject(doc);
+    res.json(clip);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
 // "Allow reordering the vertical stack [of] tracks" — body: { order:
 // [trackId, trackId, ...] }. Shared by both audio and motion tracks via
 // the :field route param (restricted to the two real array names so an

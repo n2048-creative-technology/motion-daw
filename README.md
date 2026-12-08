@@ -3168,3 +3168,78 @@ No production restart required (pure frontend changes) — confirmed
 live via direct `curl` checks against the deployed JS, both live
 projects' data untouched throughout.
 
+## Clip info modal: double-click/tap a clip for start/track/duplicate/remove
+
+"When double clicking or tapping on an audio clip, I want to open a
+floating modal menu that shows information about the clip, and allows
+to set the start position, track, and an option to remove it, or
+duplicate it."
+
+Replaces the old plain `confirm()`-based "double-click to delete"
+behavior on a clip's drag-handle with a real modal, reusing the
+existing `#trackEditModal`/`#modalBackdrop`/`openModal()`/
+`closeAllModals()` infrastructure (Escape, backdrop-click, and
+one-modal-at-a-time all work for free, identical to every other modal
+in the app).
+
+**Backend** — two new clip operations in `project-store.js`/`index.js`,
+alongside the existing `addClip`/`updateClip`/`deleteClip`:
+- `moveClip(doc, srcTrackId, clipId, destTrackId)` — moves a clip's
+  JSON entry from one track's `clips[]` to another's. The underlying
+  audio FILE never moves (every clip's file already lives in the same
+  shared `projectAudioDir()` regardless of which track references it),
+  so this is a pure data-model move, not a file operation.
+- `duplicateClip(doc, trackId, clipId, targetTrackId?)` — copies BOTH
+  the clip's backing audio file on disk (new UUID-prefixed filename,
+  same bytes) AND its clip entry (new id, same `startTime` — placed
+  directly on top of the original, matching the existing "new clip
+  appears at a sensible default, drag it" pattern elsewhere). Keeps
+  `deleteClip()`'s invariant intact: two clips must never share one
+  file, or deleting one would silently corrupt the other.
+
+**Frontend** — `openClipInfoModal(trackId, clipId)` in `timeline.js`
+shows the clip's filename, decoded duration (from
+`AudioEngine.getClipBuffer()`), an editable start-position number
+input, and a Track dropdown listing every audio track on the project
+(pre-selected to the clip's current track) — letting the user retarget
+a clip to a different hardware output channel directly from the modal.
+Apply sends up to two sequential calls (a `startTime` patch via the
+existing `updateClip` route, and/or a move via the new route, only if
+the Track dropdown actually changed) through a new `audio-clip-update`
+`onChange` case in `app.js`; Duplicate and Remove are their own buttons
+with their own `onChange` cases (`audio-clip-duplicate`,
+`audio-clip-delete` — the latter unchanged, just now triggered from the
+modal instead of a bare `confirm()`).
+
+**Touch**: no native `dblclick` event exists for touch, so a double-TAP
+is detected manually in `clipDragRelease()` — two zero-movement
+releases on the SAME clip within 350ms — mirroring the existing
+motion-point double-tap pattern already used elsewhere in this file,
+just keyed by clip id instead of a track+point id pair.
+
+**Verified** end-to-end against the real UI (genuine dispatched mouse
+events, not just API calls):
+- Double-click on a clip handle opens the modal showing the correct
+  filename, a real decoded duration (3.79s, matching the actual mp3),
+  the correct pre-filled start time, and all 3 tracks in the dropdown
+  with the current one selected.
+- Apply with a changed start position: server-side `startTime`
+  confirmed updated via a fresh GET, modal closed correctly.
+- Apply with a changed Track: server-side confirmed the clip moved
+  from one track's `clips[]` to another's and back (round-tripped for
+  cleanliness), all through real dropdown + button interaction.
+- Duplicate: confirmed a real new clip entry appeared server-side
+  AND rendered a real new drag-handle in the DOM (not just an API
+  response); confirmed the duplicated file is a genuine on-disk copy
+  (served correctly over HTTP).
+- Remove: confirmed the browser's real `confirm()` dialog fires and,
+  once accepted (via `Page.handleJavaScriptDialog`), the clip is
+  actually deleted server-side.
+- Screenshot confirms the modal renders cleanly: centered, readable,
+  with a distinct red "danger" style on Remove so it doesn't get
+  confused with Duplicate/Apply.
+
+Required a production server restart (new backend routes) — confirmed
+both HTTP/HTTPS back up and both live projects' data untouched
+afterward.
+

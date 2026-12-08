@@ -423,6 +423,66 @@
           Timeline.render();
           break;
         }
+        case 'audio-clip-update': {
+          // Clip info modal's Apply — "set the start position [and]
+          // track". Up to two sequential server calls depending on what
+          // actually changed (data.startTime always present; data.
+          // destTrackId only present if the Track dropdown was changed
+          // to something other than the clip's current track): a
+          // startTime patch via the existing updateClip route, and/or a
+          // move via the new moveClip route. Local state + AudioEngine
+          // + Timeline are all updated to match AFTER both server calls
+          // succeed, rather than optimistically before, since a failed
+          // move partway through would otherwise leave the local view
+          // inconsistent with the server (unlike a plain drag, this is
+          // a modal Apply the user expects to either fully succeed or
+          // visibly fail — see the catch block below this switch, which
+          // already surfaces any thrown error via alert()).
+          const { clipId, startTime, destTrackId } = data;
+          const srcTrack = project.audioTracks.find((t) => t.id === trackId);
+          const clip = srcTrack && (srcTrack.clips || []).find((c) => c.id === clipId);
+          if (!clip) break;
+          if (typeof startTime === 'number' && startTime !== clip.startTime) {
+            await Api.updateClip(project.id, trackId, clipId, { startTime });
+            clip.startTime = startTime;
+            AudioEngine.setClipStartTime(clipId, startTime);
+          }
+          if (destTrackId && destTrackId !== trackId) {
+            await Api.moveClip(project.id, trackId, clipId, destTrackId);
+            srcTrack.clips = srcTrack.clips.filter((c) => c.id !== clipId);
+            const destTrack = project.audioTracks.find((t) => t.id === destTrackId);
+            if (destTrack) {
+              if (!Array.isArray(destTrack.clips)) destTrack.clips = [];
+              destTrack.clips.push(clip);
+            }
+            // AudioEngine schedules by clip id, not track id, so moving a
+            // clip between tracks needs no buffer reload — only app.js's
+            // own bookkeeping (track.clips membership) actually changes.
+          }
+          Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
+          Timeline.render();
+          break;
+        }
+        case 'audio-clip-duplicate': {
+          // "An option to ... duplicate it" — server does the real work
+          // (file copy + new clip entry, see duplicateClip() in
+          // project-store.js); load the new clip's audio buffer the
+          // same way every other clip gets loaded, then re-render so
+          // the duplicate's waveform/drag-handle actually appear.
+          const newClip = await Api.duplicateClip(project.id, trackId, data.clipId);
+          const track = project.audioTracks.find((t) => t.id === trackId);
+          if (track) {
+            if (!Array.isArray(track.clips)) track.clips = [];
+            track.clips.push(newClip);
+          }
+          if (newClip.fileName) {
+            const buf = await AudioEngine.loadClip(newClip.id, trackId, `/audio/${project.id}/${newClip.fileName}`, newClip.startTime);
+            newClip._peaks = Waveform.computePeaks(buf, 1200);
+          }
+          Timeline.setDuration(Math.max(AudioEngine.longestDuration(), 60));
+          Timeline.render();
+          break;
+        }
         case 'audio-reorder':
         case 'motion-reorder': {
           // "Allow reordering the vertical stack [of] tracks" — move-up/
@@ -884,7 +944,7 @@
   // existing handleKeydown Escape case below, alongside its existing
   // clear-selection/close-point-editor behavior — Escape now has ONE
   // consistent "back out of whatever's open" meaning across the app).
-  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal'];
+  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal', 'clipInfoModal'];
   function openModal(id) {
     closeAllModals();
     el('modalBackdrop').style.display = 'block';

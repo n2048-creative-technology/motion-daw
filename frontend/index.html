@@ -118,6 +118,33 @@
     </div>
   </div>
 
+  <!-- "When double clicking or tapping on an audio clip, I want to open
+       a floating modal menu that shows information about the clip, and
+       allows to set the start position, track, and an option to remove
+       it, or duplicate it." Replaces the old plain confirm()-based
+       "double-click to delete" behavior on a clip's drag-handle — see
+       timeline.js's openClipInfoModal() for the wiring (reuses the
+       SAME shared #modalBackdrop / openModal() / closeAllModals()
+       infrastructure as #trackEditModal above, so Escape/backdrop-click/
+       one-modal-at-a-time all work identically for free). -->
+  <div id="clipInfoModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong>Audio clip</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="clip-info-controls">
+      <div id="ciFileName" class="clip-info-filename"></div>
+      <div id="ciDuration" class="status-text"></div>
+      <label>Start position (s) <input id="ciStartTime" type="number" min="0" step="0.01" /></label>
+      <label>Track <select id="ciTrack"></select></label>
+      <div class="row" style="justify-content:space-between;gap:8px">
+        <button id="ciDuplicate" title="Duplicate this clip onto the same spot (same track) — drag the copy wherever you actually want it">⧉ Duplicate</button>
+        <button id="ciRemove" class="danger" title="Delete this clip">🗑 Remove</button>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button id="ciCancel" data-close-modal>Cancel</button>
+        <button id="ciApply">Apply</button>
+      </div>
+    </div>
+  </div>
+
   <div id="transportBar">
     <button id="btnGotoStart" title="Go to start">⏮</button>
     <button id="btnPlay" title="Play">▶</button>

@@ -59,6 +59,19 @@ const Api = {
   deleteClip(projectId, trackId, clipId) {
     return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/clips/${clipId}`, { method: 'DELETE' });
   },
+  // "Set ... the track" (clip info modal) — moves a clip from trackId to
+  // the given destTrackId. See server's own route comment for why this
+  // is a separate endpoint from updateClip() above.
+  moveClip(projectId, trackId, clipId, destTrackId) {
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/clips/${clipId}/move`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trackId: destTrackId }) });
+  },
+  // "An option to ... duplicate it" — targetTrackId optional, defaults
+  // server-side to the same track as the original (see duplicateClip()
+  // in project-store.js).
+  duplicateClip(projectId, trackId, clipId, targetTrackId) {
+    const body = targetTrackId ? { trackId: targetTrackId } : {};
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/clips/${clipId}/duplicate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  },
   // "Allow reordering the vertical stack [of] tracks" — field is
   // 'audioTracks' or 'motionTracks', order is the full new array of
   // track ids in the desired order. Shared PUT .../order route on the

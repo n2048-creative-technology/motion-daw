@@ -164,6 +164,18 @@ select, input {
 .modal-dialog .track-edit-controls { display: flex; flex-direction: column; gap: 10px; min-width: 240px; }
 .modal-dialog .track-edit-controls input[type="text"] { width: 100%; }
 .modal-dialog .track-edit-controls input[type="color"] { width: 100%; min-height: 36px; }
+/* Clip info modal ("when double clicking or tapping on an audio clip, i
+   want to open a floating modal menu that shows information about the
+   clip, and allows to set the start position, track, and an option to
+   remove it, or duplicate it") — same column-stack layout convention
+   as .track-edit-controls above, for visual consistency across every
+   modal in the app. */
+.modal-dialog .clip-info-controls { display: flex; flex-direction: column; gap: 10px; min-width: 260px; }
+.modal-dialog .clip-info-controls input[type="number"] { width: 100%; }
+.modal-dialog .clip-info-controls select { width: 100%; }
+.clip-info-filename { font-weight: 600; word-break: break-all; }
+button.danger { background: #5c2020; border-color: #7a2b2b; color: #ffdede; }
+button.danger:hover { background: #712828; }
 /* Tappable name/color trigger in a track head — replaces the old
    always-visible inline text input + native color swatch (see
    timeline.js's renderAudioTrack/renderMotionTrack and
