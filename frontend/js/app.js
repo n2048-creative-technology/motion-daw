@@ -283,6 +283,16 @@
         case 'audio':
           await Api.patchAudioTrack(project.id, trackId, data);
           if (data.muted !== undefined) AudioEngine.setMuted(trackId, data.muted);
+          // Pinning changes which rows render first + whether a row gets
+          // the sticky .pinned class/top offset (see Timeline.render()'s
+          // pinnedAudio/unpinnedAudio split) — needs a real re-render,
+          // not just the persisted flag, or the checkbox would show
+          // checked but the track wouldn't actually move to the top /
+          // become sticky until some OTHER change happened to trigger a
+          // render. Scoped to only when pinned is actually part of this
+          // patch, same discipline as the muted/name/color checks above
+          // — avoids a redundant re-render on, say, a mute-only change.
+          if (data.pinned !== undefined) Timeline.render();
           break;
         case 'audio-marker-add': {
           const marker = await Api.addAudioMarker(project.id, trackId, data.time, data.label);
@@ -319,6 +329,28 @@
           Timeline.render();
           Mixer.render(project);
           break;
+        case 'audio-reorder':
+        case 'motion-reorder': {
+          // "Allow reordering the vertical stack [of] tracks" — move-up/
+          // move-down buttons on each track head (see timeline.js's
+          // renderAudioTrack()/renderMotionTrack()). Swap the track with
+          // its immediate neighbor in the LOCAL array first (optimistic,
+          // instant visual feedback — no round-trip wait before the
+          // reorder is visible), THEN persist the full new order via the
+          // shared PUT .../order endpoint. A no-op at either end (trying
+          // to move the first track up, or the last track down) is
+          // simply ignored — no error, no network call.
+          const field = kind === 'audio-reorder' ? 'audioTracks' : 'motionTracks';
+          const list = project[field];
+          const idx = list.findIndex((t) => t.id === trackId);
+          if (idx === -1) break;
+          const swapWith = data.direction === 'up' ? idx - 1 : idx + 1;
+          if (swapWith < 0 || swapWith >= list.length) break; // already at that end
+          [list[idx], list[swapWith]] = [list[swapWith], list[idx]];
+          Timeline.render();
+          await Api.reorderTracks(project.id, field, list.map((t) => t.id));
+          break;
+        }
         case 'motion-point-add': {
           const saved = await Api.addPoint(project.id, trackId, { t: data.t, v: data.v, interp: data.interp });
           // replace local temp id with server id

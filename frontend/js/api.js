@@ -43,6 +43,13 @@ const Api = {
   deleteAudioTrack(projectId, trackId) {
     return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}`, { method: 'DELETE' });
   },
+  // "Allow reordering the vertical stack [of] tracks" — field is
+  // 'audioTracks' or 'motionTracks', order is the full new array of
+  // track ids in the desired order. Shared PUT .../order route on the
+  // server, see server/index.js + project-store.js's reorderTracks().
+  reorderTracks(projectId, field, order) {
+    return this._json(`/api/projects/${projectId}/${field}/order`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order }) });
+  },
   addAudioMarker(projectId, trackId, time, label) {
     return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
   },

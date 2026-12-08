@@ -713,11 +713,43 @@ const Timeline = (() => {
     container().innerHTML = '';
     container().style.width = totalWidth + 'px';
 
-    project.audioTracks.forEach((track) => container().appendChild(renderAudioTrack(track, totalWidth)));
+    // Pinned audio tracks render FIRST, ahead of everything else,
+    // regardless of their position in project.audioTracks itself — this
+    // is what makes position:sticky (see .track-row.pinned in style.css)
+    // actually keep them visually anchored at the very top of
+    // #timelineScroll's vertical scroll: sticky only works correctly
+    // when the sticky elements are contiguous and at the start of their
+    // scroll container, otherwise an unpinned row ABOVE a pinned one
+    // would still scroll out of view first, defeating the point. The
+    // underlying project.audioTracks array order (used for move-up/
+    // move-down reordering among themselves) is untouched — this is a
+    // pure DISPLAY-order concern, resolved fresh on every render().
+    const pinnedAudio = project.audioTracks.filter((t) => t.pinned);
+    const unpinnedAudio = project.audioTracks.filter((t) => !t.pinned);
+    pinnedAudio.forEach((track) => container().appendChild(renderAudioTrack(track, totalWidth)));
+    unpinnedAudio.forEach((track) => container().appendChild(renderAudioTrack(track, totalWidth)));
     project.motionTracks.forEach((track) => container().appendChild(renderMotionTrack(track, totalWidth)));
 
     drawRuler();
     updatePunchOverlay();
+    updatePinnedRowOffsets();
+  }
+
+  // Sets each .track-row.pinned's CSS `top` to its correct cumulative
+  // sticky offset: the first pinned row sticks directly below the
+  // ruler (top = ruler's real rendered height, NOT a hardcoded 28 —
+  // see its own comment in style.css for why), the second pinned row
+  // (if any) sticks below the first pinned row's own height, and so
+  // on. Must run AFTER the rows are in the DOM (offsetHeight needs
+  // layout) — called at the end of render(), not before.
+  function updatePinnedRowOffsets() {
+    const rulerH = rulerCanvas() ? rulerCanvas().offsetHeight : 28;
+    let cumulativeTop = rulerH;
+    const pinnedRows = container().querySelectorAll('.track-row.pinned');
+    pinnedRows.forEach((row) => {
+      row.style.top = cumulativeTop + 'px';
+      cumulativeTop += row.offsetHeight;
+    });
   }
 
   function drawRuler() {
@@ -809,7 +841,7 @@ const Timeline = (() => {
   // ---- Audio track row ----
   function renderAudioTrack(track, totalWidth) {
     const row = document.createElement('div');
-    row.className = 'track-row audio-track';
+    row.className = 'track-row audio-track' + (track.pinned ? ' pinned' : '');
     row.dataset.trackId = track.id;
 
     const collapsed = isCollapsed(track.id);
@@ -828,6 +860,8 @@ const Timeline = (() => {
           <span class="track-color-dot" style="background:${track.color}"></span>
           ${escapeAttr(track.name)}
         </button>
+        <button class="reorder-btn" data-action="move-up" title="Move track up">▲</button>
+        <button class="reorder-btn" data-action="move-down" title="Move track down">▼</button>
       </div>
       <div class="track-head-extra" style="${collapsed ? 'display:none' : ''}">
         <div class="row">
@@ -841,12 +875,21 @@ const Timeline = (() => {
       <div class="row">
         <label style="font-size:11px" title="Mute: excludes this track from Web Audio playback"><input type="checkbox" data-field="muted" ${track.muted ? 'checked' : ''}/> Mute</label>
       </div>
+      <div class="row">
+        <label style="font-size:11px" title="Pin: keeps this track visible at the top while scrolling the vertical track stack"><input type="checkbox" data-field="pinned" ${track.pinned ? 'checked' : ''}/> Pin</label>
+      </div>
     `;
     head.querySelector('[data-action="toggle-collapse"]').addEventListener('click', () => toggleCollapsed(track.id));
     head.querySelector('[data-action="edit-track"]').addEventListener('click', () => openTrackEditModal('audio', track));
+    head.querySelector('[data-action="move-up"]').addEventListener('click', () => onChange('audio-reorder', track.id, { direction: 'up' }));
+    head.querySelector('[data-action="move-down"]').addEventListener('click', () => onChange('audio-reorder', track.id, { direction: 'down' }));
     head.querySelector('[data-field="muted"]').addEventListener('change', (e) => {
       track.muted = e.target.checked;
       onChange('audio', track.id, { muted: track.muted });
+    });
+    head.querySelector('[data-field="pinned"]').addEventListener('change', (e) => {
+      track.pinned = e.target.checked;
+      onChange('audio', track.id, { pinned: track.pinned });
     });
     const deleteBtn = head.querySelector('[data-action="delete"]');
     if (deleteBtn) deleteBtn.addEventListener('click', () => {
@@ -921,6 +964,8 @@ const Timeline = (() => {
           <span class="track-color-dot" style="background:${track.color}"></span>
           ${escapeAttr(track.name)}
         </button>
+        <button class="reorder-btn" data-action="move-up" title="Move track up">▲</button>
+        <button class="reorder-btn" data-action="move-down" title="Move track down">▼</button>
       </div>
       <div class="row">
         <label style="font-size:11px" title="Record-arm: include this track in the next recording pass (requires a MIDI binding too)"><input type="checkbox" data-field="armed" ${track.armed ? 'checked' : ''}/> Rec</label>
@@ -967,6 +1012,8 @@ const Timeline = (() => {
     `;
     head.querySelector('[data-action="toggle-collapse"]').addEventListener('click', () => toggleCollapsed(track.id));
     head.querySelector('[data-action="edit-track"]').addEventListener('click', () => openTrackEditModal('motion', track));
+    head.querySelector('[data-action="move-up"]').addEventListener('click', () => onChange('motion-reorder', track.id, { direction: 'up' }));
+    head.querySelector('[data-action="move-down"]').addEventListener('click', () => onChange('motion-reorder', track.id, { direction: 'down' }));
     head.querySelector('[data-field="armed"]').addEventListener('change', (e) => {
       track.armed = e.target.checked;
       // WS FIRST, synchronously, with zero delay: this is what the

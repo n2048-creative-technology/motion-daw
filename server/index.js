@@ -183,12 +183,26 @@ app.patch('/api/projects/:id/audio-tracks/:trackId', (req, res) => {
   if (!doc) return res.status(404).json({ error: 'not found' });
   try {
     const track = store.findAudioTrack(doc, req.params.trackId);
-    Object.assign(track, pick(req.body, ['name', 'color', 'muted']));
+    Object.assign(track, pick(req.body, ['name', 'color', 'muted', 'pinned']));
     store.saveProject(doc);
     res.json(track);
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
+});
+
+// "Allow reordering the vertical stack [of] tracks" — body: { order:
+// [trackId, trackId, ...] }. Shared by both audio and motion tracks via
+// the :field route param (restricted to the two real array names so an
+// arbitrary field on the project doc can't be reordered/clobbered).
+app.put('/api/projects/:id/:field(audioTracks|motionTracks)/order', (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  const order = (req.body && req.body.order) || [];
+  if (!Array.isArray(order)) return res.status(400).json({ error: 'order must be an array of track ids' });
+  store.reorderTracks(doc, req.params.field, order);
+  store.saveProject(doc);
+  res.json(doc[req.params.field]);
 });
 
 app.delete('/api/projects/:id/audio-tracks/:trackId', (req, res) => {

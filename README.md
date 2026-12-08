@@ -2721,3 +2721,72 @@ holds at 89.8% (matching the ~90% drag target) stably across all 10
 readings, confirming the drag genuinely wins now instead of losing
 every frame.
 
+## Track reordering + pinning an audio track to stay visible while scrolling
+
+"Allow reordering the vertical stack [of] tracks, and allow pinning an
+audio [track] to stay visible when scrolling."
+
+**Reordering**: ▲/▼ buttons on every track head (audio AND motion,
+separately — each type reorders only within its own group, matching
+how they already render as two separate stacks) swap the track with
+its immediate neighbor. Local array swap happens first for instant
+visual feedback, then the full new order is persisted via a new
+shared `PUT /api/projects/:id/:field(audioTracks|motionTracks)/order`
+route (body: `{ order: [trackId, ...] }`) — `project-store.js`'s new
+`reorderTracks()` resolves ids to their track objects and rebuilds the
+array in the given order, appending anything missing from the id list
+at the end rather than silently dropping it (defensive against a
+stale client-side snapshot).
+
+**Pinning**: a "Pin" checkbox in the audio track head (audio only —
+the request was specifically about audio tracks, e.g. keeping a
+reference/guide track always visible while scrolling through a long
+motion-track stack below it). Pinned tracks:
+- Render FIRST in `Timeline.render()`, ahead of every unpinned track,
+  regardless of their position in the underlying `project.audioTracks`
+  array (which move-up/move-down still operates on unchanged) — a pure
+  display-order concern, resolved fresh on every render. This matters
+  because CSS `position:sticky` only works correctly when the sticky
+  elements are contiguous and at the start of their scroll container;
+  an unpinned row sitting ABOVE a pinned one would still scroll out of
+  view first and defeat the whole point.
+- Get the `.track-row.pinned` class, which is `position:sticky` with
+  its exact `top` offset computed in JS (`updatePinnedRowOffsets()`,
+  called at the end of every `render()`) rather than hardcoded in CSS
+  — the ruler's real rendered height changes with vertical zoom
+  (`headScale()`), so a fixed CSS value would drift out of sync at
+  non-default zoom and either leave a gap or overlap the ruler.
+  Multiple pinned rows stack correctly (each gets its own cumulative
+  offset).
+
+New `pinned` field on the audio-track data model (default `false`),
+allowed through the existing `PATCH /api/projects/:id/audio-tracks/
+:trackId` route's field whitelist — no new endpoint needed for pinning
+itself, just the new field.
+
+**Verified**, all against a throwaway test project (never touching
+`test01`'s real data), through the REAL UI (clicking the actual ▲/▼
+buttons and checking the actual Pin checkbox, not direct API calls):
+- Backend reorder route: created 8 default motion tracks, reversed
+  their order via the route, confirmed it persisted on reload; a
+  partial order (2 of 8 ids) correctly appended the 6 missing tracks
+  at the end instead of dropping them.
+- UI move-down: clicking the real button swapped two tracks in the
+  DOM, confirmed the swap matched the expected result exactly, and
+  confirmed it persisted server-side.
+- UI pin: checking the real Pin checkbox moved that track to the
+  FRONT of the DOM order, added the `pinned` class, and set `top:
+  29px` (the ruler's actual rendered height) — caught and fixed a real
+  bug in the process: the `'audio'` case in `onTimelineChange` wasn't
+  re-rendering after a pin-only change, so the checkbox would show
+  checked server-side but the row wouldn't visually move/stick until
+  some unrelated change happened to trigger a render.
+- Scroll behavior (the actual point of pinning): scrolled
+  `#timelineScroll` down 500px with a pinned track present — the
+  pinned row's `getBoundingClientRect().top` was IDENTICAL before and
+  after (236px both times), confirming it genuinely stayed fixed in
+  view rather than just carrying the right CSS class.
+
+Required a production server restart (new backend route) — confirmed
+both HTTP/HTTPS back up and `test01`'s data untouched afterward.
+

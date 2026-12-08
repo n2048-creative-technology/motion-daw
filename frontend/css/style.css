@@ -219,6 +219,22 @@ select, input {
 #tracksContainer { position: relative; }
 
 .track-row { display: flex; border-bottom: 1px solid var(--border); position: relative; }
+/* "Allow pinning an audio [track] to stay visible when scrolling" — a
+   pinned row sticks to the top of #timelineScroll's vertical scroll,
+   directly below #rulerCanvas (which is itself sticky at top:0,
+   z-index:5 — see its own rule above). `top` is set from JS per row
+   (see timeline.js's updatePinnedRowOffsets(), called after every
+   render()) rather than a fixed value here, because the ruler's real
+   rendered height changes with vertical zoom (headScale()) — a
+   hardcoded top offset would drift out of sync and either leave a gap
+   or overlap the ruler at non-default zoom levels. Multiple pinned
+   rows stack correctly because each gets its own cumulative top offset
+   (first pinned row's own height added to the second's offset, etc.) —
+   also computed in that same JS function, not here. z-index:4 sits
+   between the ruler (5, always on top) and every normal row's implicit
+   stacking order, so a pinned row's lane content renders above
+   scrolled-past normal rows but never obscures the ruler itself. */
+.track-row.pinned { position: sticky; z-index: 4; background: var(--bg); }
 .track-head {
   width: 180px;
   flex: none;
@@ -235,6 +251,12 @@ select, input {
 .track-head input[type="text"] { width: 100%; }
 .track-head .row { display: flex; gap: 4px; align-items: center; }
 .collapse-toggle { flex: none; width: 18px; padding: 0 2px; font-size: 10px; line-height: 1; }
+/* Move-up/move-down track-reorder buttons — same compact footprint as
+   .collapse-toggle (18px, tiny font) so adding two more buttons to the
+   head's top row doesn't blow out the fixed 180px .track-head width;
+   .track-name-trigger's own flex:1 + ellipsis (see its rule above)
+   absorbs the remaining space either way. */
+.reorder-btn { flex: none; width: 16px; padding: 0; font-size: 9px; line-height: 1; }
 .track-head.collapsed { gap: 2px; }
 .track-head-extra { display: flex; flex-direction: column; gap: 4px; }
 .track-lane { flex: 1; position: relative; height: 100px; cursor: crosshair; }

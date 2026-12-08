@@ -280,6 +280,16 @@ function addAudioTrack(doc, { name, color, fileName }) {
     filePath: fileName || null,
     markers: [],
     muted: false, // per-track mute, excludes this track's buffer from Web Audio playback
+    // "allow pinning an audio [track] to stay visible when scrolling" —
+    // pinned tracks render first (see server/index.js reorder route +
+    // timeline.js's render()) and get position:sticky (see style.css's
+    // .track-row.pinned) so they stay visible at the top of
+    // #timelineScroll's vertical scroll regardless of where you've
+    // scrolled to. Motion tracks don't get this field — the request was
+    // specifically about audio tracks (e.g. keeping a reference/guide
+    // track like a metronome or dialogue reference always visible while
+    // scrolling through a long stack of motion tracks below it).
+    pinned: false,
   };
   doc.audioTracks.push(track);
   return track;
@@ -317,6 +327,31 @@ function deleteAudioTrack(doc, trackId) {
     }
   }
   doc.audioTracks = doc.audioTracks.filter((t) => t.id !== trackId);
+}
+
+// "Allow reordering the vertical stack [of] tracks" — reorders doc[field]
+// (either 'audioTracks' or 'motionTracks') to match the given array of
+// track ids. Used by both the audio- and motion-track move-up/move-down
+// buttons in timeline.js (see MOVE_TRACK_FIELDS below for the shared
+// route). Ids not present in orderedIds are APPENDED at the end in their
+// existing relative order (defensive: a stale client-side id list that's
+// missing a track newly added by someone else since the list was built
+// still can't silently drop that track from the project). Ids in
+// orderedIds that don't match any real track are silently ignored (no
+// error) — simpler and safer than rejecting the whole reorder over one
+// bad id, since this is a pure ordering operation with no other side
+// effects to roll back.
+function reorderTracks(doc, field, orderedIds) {
+  const byId = new Map(doc[field].map((t) => [t.id, t]));
+  const reordered = [];
+  for (const id of orderedIds) {
+    const t = byId.get(id);
+    if (t) { reordered.push(t); byId.delete(id); }
+  }
+  // anything left in byId wasn't in orderedIds — keep it, appended, in
+  // its original relative order (Map preserves insertion order).
+  for (const t of byId.values()) reordered.push(t);
+  doc[field] = reordered;
 }
 
 // ---- Motion tracks ----
@@ -379,6 +414,7 @@ module.exports = {
   addAudioTrack,
   replaceAudioTrackFile,
   deleteAudioTrack,
+  reorderTracks,
   addMotionTrack,
   findMotionTrack,
   findAudioTrack,
