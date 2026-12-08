@@ -1,0 +1,283 @@
+'use strict';
+/**
+ * Server-side multichannel hardware audio player for the headless
+ * installation-runtime service (server/playback-service.js) — this is
+ * the "allow the user to map tracks to real available audio channels,
+ * so the service can run the project with all the correct mappings for
+ * the motors, as well as the audio" half of that feature. Until this
+ * module existed, playback-service.js explicitly only drove motion —
+ * see its own header comment, "ASSUMPTION ... does NOT play audio out
+ * loud" — this closes that gap.
+ *
+ * APPROACH: pre-render the WHOLE project's audio tracks into one
+ * multichannel master file (ffmpeg, one process, run once at render()
+ * time) with each track's clips mixed onto its own mapped output
+ * channel, silence elsewhere — then stream that single file straight
+ * to the chosen ALSA hardware device on loop (a second, long-running
+ * ffmpeg process) for actual playback. Rejected alternative: piping
+ * live PCM through Node and writing samples ourselves — unnecessary
+ * complexity (no live-recording/live-editing concern here, unlike the
+ * MIDI path) when ffmpeg already does exact multichannel mixing/
+ * filtering/ALSA output correctly and fast. Render happens once per
+ * start(); looping/seeking re-uses the same rendered file without
+ * re-mixing.
+ *
+ * SYNC: looping and position reporting mirror playback-service.js's
+ * own wall-clock-based model (position = elapsed time since last
+ * (re)start/seek, modulo duration) rather than trying to read exact
+ * sample position back out of ffmpeg's stderr — consistent with how
+ * this service already treats serial-driven motion playback (see
+ * PlaybackService._tick()), and simpler: the two subsystems (motion
+ * ticker, audio player) share the same project duration and the same
+ * "position wraps to 0 and starts the next loop" semantics, so audio
+ * and motion loop in lockstep even though they're two separate
+ * processes each doing their own thing.
+ */
+
+const { spawn, execFile } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const RENDER_SAMPLE_RATE = 48000;
+
+function execFileP(cmd, args, opts) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: 120000, maxBuffer: 16 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+      if (err) { err.stdout = stdout; err.stderr = stderr; return reject(err); }
+      resolve({ stdout, stderr });
+    });
+  });
+}
+
+class AudioPlayer {
+  /** @param {{ audioDir: (projectId: string) => string }} deps - gives
+   * this module the same projectAudioDir() resolution project-store.js
+   * already uses, without requiring the whole module (avoids a
+   * circular require — project-store.js doesn't need to know this
+   * module exists). */
+  constructor(deps) {
+    this.deps = deps;
+    this.renderPath = null; // path to the currently-rendered master mix file, or null
+    this.renderedForProjectId = null;
+    this.deviceId = null;
+    this.proc = null; // the long-running ffmpeg process streaming to ALSA
+    this.startedAtMs = null;
+    this.pausedAtSec = 0; // position within the render when stopped/paused
+    this.durationSec = 0;
+  }
+
+  get isPlaying() {
+    return !!this.proc;
+  }
+
+  /** Current playback position in seconds, accounting for looping —
+   * same wall-clock-elapsed model as PlaybackService._tick(), see this
+   * module's header comment for why the two intentionally match. */
+  position() {
+    if (!this.isPlaying || !this.durationSec) return this.pausedAtSec;
+    const elapsed = (Date.now() - this.startedAtMs) / 1000;
+    return (this.pausedAtSec + elapsed) % this.durationSec;
+  }
+
+  /** Mixes every mapped audio track's clips onto its assigned output
+   * channel of a `channelCount`-channel master file, silence on any
+   * unmapped channel. Returns { path, durationSec }. Tracks with
+   * outputChannel === null are SKIPPED (not played at all) — an
+   * explicit, visible consequence of leaving a track unmapped, rather
+   * than an implicit silent fallback to channel 1 that could surprise
+   * someone expecting it to just not play. durationSec is the longest
+   * clip extent across every mapped track (0 if nothing is mapped).
+   */
+  async render(doc) {
+    if (!doc.audioOutput) throw new Error('project has no audio output device selected');
+    const channelCount = doc.audioOutput.channelCount;
+    const audioDir = this.deps.audioDir(doc.id);
+    const mappedTracks = (doc.audioTracks || []).filter((t) => typeof t.outputChannel === 'number');
+
+    if (mappedTracks.length === 0) {
+      // Nothing mapped: render a silent channelCount-channel file at a
+      // nominal 1s duration rather than erroring — mirrors
+      // PlaybackService.computeDuration()'s own "floor at 1s so an
+      // empty project doesn't divide-by-zero loop instantly" posture.
+      const outPath = path.join(os.tmpdir(), `webdaw-audio-${doc.id}.wav`);
+      await execFileP('ffmpeg', ['-y', '-f', 'lavfi', '-i', `anullsrc=channel_layout=${channelCount}c:sample_rate=${RENDER_SAMPLE_RATE}`, '-t', '1', outPath]);
+      this.renderPath = outPath;
+      this.renderedForProjectId = doc.id;
+      this.durationSec = 1;
+      return { path: outPath, durationSec: 1 };
+    }
+
+    // Longest extent across every MAPPED track's clips (unmapped tracks
+    // don't contribute to duration since they're not in the mix at all).
+    let durationSec = 0;
+    const inputs = []; // ffmpeg -i args, one per clip across every mapped track
+    const clipMeta = []; // { inputIndex, channel, startTime, durationSec }
+    for (const track of mappedTracks) {
+      for (const clip of track.clips || []) {
+        if (!clip.fileName) continue;
+        const filePath = path.join(audioDir, clip.fileName);
+        if (!fs.existsSync(filePath)) continue; // referenced file missing on disk — skip rather than fail the whole render
+        const dur = await probeDuration(filePath);
+        if (dur === null) continue;
+        inputs.push(filePath);
+        clipMeta.push({ inputIndex: inputs.length - 1, channel: track.outputChannel, startTime: clip.startTime || 0, durationSec: dur });
+        durationSec = Math.max(durationSec, (clip.startTime || 0) + dur);
+      }
+    }
+    if (clipMeta.length === 0) {
+      const outPath = path.join(os.tmpdir(), `webdaw-audio-${doc.id}.wav`);
+      await execFileP('ffmpeg', ['-y', '-f', 'lavfi', '-i', `anullsrc=channel_layout=${channelCount}c:sample_rate=${RENDER_SAMPLE_RATE}`, '-t', '1', outPath]);
+      this.renderPath = outPath;
+      this.renderedForProjectId = doc.id;
+      this.durationSec = 1;
+      return { path: outPath, durationSec: 1 };
+    }
+
+    // Build a filter_complex: each clip is delayed to its startTime
+    // (adelay, in milliseconds, one value per channel of the delayed
+    // stream — the clip itself is mono going in), then panned onto its
+    // target channel of a channelCount-wide bus (pan=Nc|c<idx>=c0),
+    // then all pan outputs for clips sharing the SAME channel are
+    // summed together (amix) before being merged across channels
+    // (amerge would duplicate the silent channels; instead each
+    // channel's clips are pre-mixed down to that ONE channel's mono
+    // stream, then the per-channel mono streams are combined with a
+    // final pan/amerge into the channelCount-wide output) — see the
+    // inline comments below for the exact filter graph this builds.
+    const byChannel = new Map(); // channel -> [{ inputIndex, startTime }]
+    for (const m of clipMeta) {
+      if (!byChannel.has(m.channel)) byChannel.set(m.channel, []);
+      byChannel.get(m.channel).push(m);
+    }
+    const filterParts = [];
+    const perChannelLabels = []; // one mono-stream label per channel 1..channelCount, 'silence' marker if nothing mapped there
+    for (let ch = 1; ch <= channelCount; ch++) {
+      const clipsOnThisChannel = byChannel.get(ch) || [];
+      if (clipsOnThisChannel.length === 0) {
+        perChannelLabels.push(null); // filled with anullsrc at merge time
+        continue;
+      }
+      const delayed = clipsOnThisChannel.map((m) => {
+        const label = `d${m.inputIndex}`;
+        filterParts.push(`[${m.inputIndex}:a]aformat=channel_layouts=mono,adelay=${Math.round(m.startTime * 1000)}:all=1[${label}]`);
+        return `[${label}]`;
+      });
+      const chLabel = `ch${ch}`;
+      if (delayed.length === 1) {
+        filterParts.push(`${delayed[0]}acopy[${chLabel}]`);
+      } else {
+        filterParts.push(`${delayed.join('')}amix=inputs=${delayed.length}:duration=longest:normalize=0[${chLabel}]`);
+      }
+      perChannelLabels.push(chLabel);
+    }
+    // Final merge: amerge needs every input to be a real stream, so a
+    // channel with nothing mapped gets an explicit silent mono source
+    // rather than being skipped (which would shift every later
+    // channel's index down by one).
+    const mergeInputs = [];
+    for (let i = 0; i < channelCount; i++) {
+      if (perChannelLabels[i]) {
+        mergeInputs.push(`[${perChannelLabels[i]}]`);
+      } else {
+        const silLabel = `sil${i}`;
+        filterParts.push(`anullsrc=channel_layout=mono:sample_rate=${RENDER_SAMPLE_RATE}:d=${durationSec}[${silLabel}]`);
+        mergeInputs.push(`[${silLabel}]`);
+      }
+    }
+    filterParts.push(`${mergeInputs.join('')}amerge=inputs=${channelCount}[mixout]`);
+    const filterComplex = filterParts.join(';');
+
+    const outPath = path.join(os.tmpdir(), `webdaw-audio-${doc.id}.wav`);
+    const args = ['-y'];
+    for (const f of inputs) args.push('-i', f);
+    args.push(
+      '-filter_complex', filterComplex,
+      '-map', '[mixout]',
+      '-ar', String(RENDER_SAMPLE_RATE),
+      '-t', String(durationSec),
+      outPath,
+    );
+    await execFileP('ffmpeg', args);
+    this.renderPath = outPath;
+    this.renderedForProjectId = doc.id;
+    this.durationSec = durationSec;
+    return { path: outPath, durationSec };
+  }
+
+  /** Starts (or restarts, if already playing) streaming the current
+   * render to the given ALSA device, from `fromSec` (defaults to 0, or
+   * the position where the last pause/stop left off if omitted and
+   * pausedAtSec is nonzero). Async: MUST wait for any previous process
+   * on this same device to have actually exited (not just been sent a
+   * signal — see stop()'s own comment) before spawning a new one, or
+   * ALSA correctly refuses the new open with "Device or resource busy"
+   * (confirmed via direct reproduction: a synchronous kill()-then-
+   * spawn() stop()->start() sequence silently failed to resume
+   * playback every time, because the OLD process hadn't released the
+   * hardware device yet when the NEW one tried to claim it). */
+  async start(deviceId, fromSec) {
+    if (!this.renderPath) throw new Error('nothing rendered yet — call render() first');
+    await this.stop(); // idempotent; also handles "already playing, restart at a new position" (e.g. seek)
+    this.deviceId = deviceId;
+    const startAt = typeof fromSec === 'number' ? fromSec : this.pausedAtSec;
+    const args = ['-hide_banner', '-loglevel', 'error'];
+    if (startAt > 0) args.push('-ss', String(startAt));
+    args.push('-stream_loop', '-1', '-i', this.renderPath, '-f', 'alsa', deviceId);
+    this.proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+    this.proc.on('exit', () => { this.proc = null; });
+    this.proc.stderr.on('data', () => {}); // drained, not logged — loglevel error above keeps this quiet in the common case
+    this.startedAtMs = Date.now();
+    this.pausedAtSec = startAt;
+  }
+
+  /** Stops playback, remembering the current position so a later
+   * start() with no explicit fromSec resumes from here (matches the
+   * authoring GUI's own transport "Stop halts, does NOT reset
+   * position" semantics — see README/app.js's stop()). Async: awaits
+   * the process's real 'exit' event (not just sending SIGTERM and
+   * returning immediately) so the ALSA device is GENUINELY free by the
+   * time this resolves — callers that then immediately start() again
+   * (resume, seek-while-playing) can rely on that, rather than racing
+   * the OS's own device-teardown timing. Falls back to SIGKILL if the
+   * process hasn't exited within 2s (should not happen in practice;
+   * belt-and-suspenders against ffmpeg wedging on a device that won't
+   * release). */
+  stop() {
+    if (!this.proc) return Promise.resolve();
+    const pos = this.position();
+    this.pausedAtSec = pos;
+    const proc = this.proc;
+    return new Promise((resolve) => {
+      const onExit = () => { clearTimeout(killTimer); resolve(); };
+      proc.once('exit', onExit);
+      const killTimer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch (e) { /* already gone */ } }, 2000);
+      try { proc.kill('SIGTERM'); } catch (e) { onExit(); }
+    });
+  }
+
+  /** Jumps to an exact position, continuing to play if it already was. */
+  async seek(sec) {
+    const wasPlaying = this.isPlaying;
+    const deviceId = this.deviceId;
+    this.pausedAtSec = Math.max(0, sec);
+    if (wasPlaying && deviceId) await this.start(deviceId, this.pausedAtSec);
+  }
+}
+
+/** Probes a media file's duration in seconds via ffprobe. Returns null
+ * (rather than throwing) on any failure — a corrupt/missing/unreadable
+ * clip file should drop out of the mix, not abort the whole render. */
+async function probeDuration(filePath) {
+  try {
+    const { stdout } = await execFileP('ffprobe', [
+      '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', filePath,
+    ]);
+    const n = Number(stdout.trim());
+    return Number.isFinite(n) ? n : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+module.exports = { AudioPlayer };

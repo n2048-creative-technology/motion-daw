@@ -43,6 +43,12 @@ editing/monitoring.
 - **Punch-in/out recording** with adjustable pre-roll.
 - **Hardware output** — motion tracks assigned to a node/axis on the
   real ESP32 rig, driven live over serial during playback.
+- **Multichannel hardware audio output** — the server enumerates real
+  ALSA audio interfaces (channel counts probed live) and each audio
+  track maps to one real output channel on the selected device; the
+  headless installation service mixes and plays every mapped track
+  through the actual hardware, synced to the motion loop — not just
+  audio-through-the-browser.
 - **Project save/load, snapshots + revert, export/import** as a
   single self-contained bundle (JSON + every audio file).
 - **Responsive**: laptop, iPad, and phone (portrait/landscape, with a
@@ -115,6 +121,13 @@ MIDI is captured **entirely in the browser** via the Web MIDI API
 (`frontend/js/midi.js`) — the Node backend has no MIDI library or
 hardware access at all.
 
+Multichannel hardware audio output (device enumeration + mixing +
+playback) needs `ffmpeg`, `ffprobe`, and `aplay` (alsa-utils) on PATH —
+all present by default on Raspberry Pi OS / most Debian-based distros.
+Without them, audio-output-device listing returns empty and the
+headless service simply runs motion-only, same as before this feature
+existed — no hard failure.
+
 ## Directory layout
 
 ```
@@ -125,6 +138,8 @@ web-daw/
     serial-link.js       serialport wrapper
     curve.js             curve evaluation, MIDI-sample resampling, punch-splice
     playback-service.js  headless loop-playback (installation runtime)
+    audio-devices.js     real ALSA hardware output device enumeration
+    audio-player.js      multichannel mixdown + ALSA playback for the installation service
     project-store.js     JSON persistence + snapshot/revert + CSV export
   frontend/            static frontend, no build step
     js/api.js, ws.js, audio-engine.js, waveform.js, midi.js, timeline.js, mixer.js, app.js

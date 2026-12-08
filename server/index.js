@@ -32,6 +32,7 @@ const { evaluateCurve, splicePoints, computeMoveCommands } = require('./curve');
 // in case a future pass wants an opt-in simplify/export step.
 const { SerialLink } = require('./serial-link');
 const { PlaybackService } = require('./playback-service');
+const audioDevices = require('./audio-devices');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 7890;
 const HTTPS_PORT = process.env.HTTPS_PORT ? Number(process.env.HTTPS_PORT) : 7891;
@@ -112,13 +113,13 @@ app.put('/api/projects/:id', (req, res) => {
   res.json(doc);
 });
 
-app.delete('/api/projects/:id', (req, res) => {
+app.delete('/api/projects/:id', async (req, res) => {
   // If the playback-service is currently looping THIS project, auto-stop
   // it first rather than deleting the file out from under an active
   // loop (which would otherwise leave the service referencing a
   // now-missing project on its next tick/status call).
   if (playbackService.status().projectId === req.params.id) {
-    playbackService.stop();
+    await playbackService.stop();
   }
   store.deleteProject(req.params.id);
   res.json({ ok: true });
@@ -521,24 +522,80 @@ const nodeTable = new Map(); // nodeId -> {x,y,relay,age_ms,lastSeen}
 // ---------------------------------------------------------------------------
 const playbackService = new PlaybackService(serialLink);
 
-app.post('/api/playback-service/start', (req, res) => {
+app.post('/api/playback-service/start', async (req, res) => {
   try {
     const doc = store.loadProject(req.body.projectId);
     if (!doc) return res.status(404).json({ error: 'project not found' });
-    playbackService.start(req.body.projectId);
+    await playbackService.start(req.body.projectId);
     res.json(playbackService.status());
   } catch (e) {
     res.status(400).json({ error: e.message });
   }
 });
 
-app.post('/api/playback-service/stop', (req, res) => {
-  playbackService.stop();
+app.post('/api/playback-service/stop', async (req, res) => {
+  await playbackService.stop();
   res.json(playbackService.status());
 });
 
 app.get('/api/playback-service/status', (req, res) => {
   res.json(playbackService.status());
+});
+
+// ---------------------------------------------------------------------------
+// Audio output hardware REST API — "the server side should identify the
+// available audio output hardware, and allow the user to map tracks to
+// real available audio channels, so the service can run the project
+// with all the correct mappings for the motors, as well as the audio."
+// See server/audio-devices.js (enumeration) + server/audio-player.js
+// (actual multichannel mixing/playback, driven by playback-service.js).
+// ---------------------------------------------------------------------------
+app.get('/api/audio/output-devices', async (req, res) => {
+  try {
+    res.json(await audioDevices.listOutputDevices());
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.put('/api/projects/:id/audio-output', async (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  try {
+    const { deviceId } = req.body;
+    if (deviceId === null || deviceId === undefined) {
+      store.setAudioOutput(doc, null);
+    } else {
+      // Look up the real, CURRENT channel count from the live device
+      // list rather than trusting a client-supplied number — see
+      // project-store.js's setAudioOutput() comment for why this
+      // matters (a stale/forged channelCount could desync a track's
+      // outputChannel validity from what the hardware actually
+      // supports).
+      const devices = await audioDevices.listOutputDevices();
+      const device = devices.find((d) => d.id === deviceId);
+      if (!device) return res.status(400).json({ error: `device "${deviceId}" not found — it may have been unplugged; refresh the device list` });
+      if (device.channels === null) return res.status(400).json({ error: `could not determine ${deviceId}'s channel count — it may be busy or unsupported` });
+      store.setAudioOutput(doc, { deviceId, channelCount: device.channels });
+    }
+    store.saveProject(doc);
+    res.json({ audioOutput: doc.audioOutput, audioTracks: doc.audioTracks });
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
+});
+
+app.put('/api/projects/:id/audio-tracks/:trackId/output-channel', (req, res) => {
+  const doc = store.loadProject(req.params.id);
+  if (!doc) return res.status(404).json({ error: 'not found' });
+  try {
+    const channel = req.body.channel === null || req.body.channel === undefined ? null : Number(req.body.channel);
+    const track = store.setAudioTrackChannel(doc, req.params.trackId, channel);
+    store.saveProject(doc);
+    res.json(track);
+  } catch (e) {
+    res.status(400).json({ error: e.message });
+  }
 });
 
 app.get('/api/serial/ports', async (req, res) => {

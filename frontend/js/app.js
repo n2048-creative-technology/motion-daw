@@ -624,6 +624,23 @@
           Timeline.render();
           break;
         }
+        case 'audio-output-channel': {
+          // "allow the user to map tracks to real available audio
+          // channels, so the service can run the project with all the
+          // correct mappings for the motors, as well as the audio" --
+          // the local project object was already updated optimistically
+          // by timeline.js's chSelect.onchange before this fires; this
+          // just persists it server-side (and surfaces a failure by
+          // reverting the local value + alerting, same pattern other
+          // persistence calls in this file use, e.g. the Learn MIDI
+          // flow's error handling).
+          try {
+            await Api.setAudioTrackChannel(project.id, trackId, data.channel);
+          } catch (e) {
+            alert('Failed to save output channel mapping: ' + e.message);
+          }
+          break;
+        }
         case 'audio-reorder':
         case 'motion-reorder': {
           // "Allow reordering the vertical stack [of] tracks" — move-up/
@@ -1387,6 +1404,42 @@
     if (current) sel.value = current;
   }
 
+  // ---- Audio output hardware mapping ("the server side should
+  // identify the available audio output hardware, and allow the user
+  // to map tracks to real available audio channels, so the service can
+  // run the project with all the correct mappings for the motors, as
+  // well as the audio") ----
+  async function refreshAudioOutputDeviceList() {
+    const sel = el('audioOutputDeviceSelect');
+    try {
+      const devices = await Api.listAudioOutputDevices();
+      const current = project ? (project.audioOutput && project.audioOutput.deviceId) : sel.value;
+      sel.innerHTML = '<option value="">— none selected —</option>' +
+        devices.map((d) => `<option value="${d.id}">${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, ${d.channels === null ? '? ch' : d.channels + 'ch'})</option>`).join('');
+      sel.value = current || '';
+      // A device that disappeared since the project was last saved
+      // (unplugged) won't match any <option> — value silently resets
+      // to "" in that case, which is the correct "can't play, nothing
+      // selected" fallback rather than pretending it's still mapped.
+    } catch (e) {
+      sel.innerHTML = '<option value="">(failed to list devices)</option>';
+    }
+  }
+
+  async function setProjectAudioOutput() {
+    if (!project) return;
+    const deviceId = el('audioOutputDeviceSelect').value || null;
+    try {
+      const result = await Api.setProjectAudioOutput(project.id, deviceId);
+      project.audioOutput = result.audioOutput;
+      project.audioTracks = result.audioTracks; // server may have cleared out-of-range outputChannel values on a device switch — see project-store.js's setAudioOutput()
+      el('audioOutputStatus').textContent = deviceId ? `${result.audioOutput.channelCount} channels available` : '';
+    } catch (e) {
+      alert('Failed to set audio output device: ' + e.message);
+      await refreshAudioOutputDeviceList(); // revert the dropdown to the actually-saved value
+    }
+  }
+
   async function startPlaybackService() {
     const pid = el('playbackServiceProjectSelect').value;
     if (!pid) { alert('Select a project to run on device first'); return; }
@@ -1566,7 +1619,10 @@
     // Floating modal triggers/close — see openModal()/closeAllModals() above.
     el('btnOpenProjectModal').addEventListener('click', () => openModal('projectModal'));
     el('btnOpenMidiModal').addEventListener('click', () => openModal('midiModal'));
-    el('btnOpenServiceModal').addEventListener('click', () => openModal('serviceModal'));
+    el('btnOpenServiceModal').addEventListener('click', () => {
+      openModal('serviceModal');
+      refreshAudioOutputDeviceList();
+    });
     el('modalBackdrop').addEventListener('click', closeAllModals);
     document.querySelectorAll('[data-close-modal]').forEach((btn) => btn.addEventListener('click', closeAllModals));
     // Touch-only "multi-select" toggle: iPads have no Shift/Ctrl key to
@@ -1603,6 +1659,7 @@
     el('btnSerialConnect').addEventListener('click', toggleSerialConnect);
     el('btnPlaybackServiceStart').addEventListener('click', startPlaybackService);
     el('btnPlaybackServiceStop').addEventListener('click', stopPlaybackService);
+    el('audioOutputDeviceSelect').addEventListener('change', setProjectAudioOutput);
 
     Ws.on('transport', (msg) => { transportState = msg; });
     // Another connected client (or this one, echoed back) changed a

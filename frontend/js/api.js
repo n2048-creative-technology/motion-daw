@@ -150,4 +150,19 @@ const Api = {
   startPlaybackService(projectId) { return this._json('/api/playback-service/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId }) }); },
   stopPlaybackService() { return this._json('/api/playback-service/stop', { method: 'POST' }); },
   playbackServiceStatus() { return this._json('/api/playback-service/status'); },
+
+  // "The server side should identify the available audio output
+  // hardware, and allow the user to map tracks to real available audio
+  // channels, so the service can run the project with all the correct
+  // mappings for the motors, as well as the audio." See server/
+  // audio-devices.js (real ALSA hardware enumeration) + server/
+  // audio-player.js (the actual multichannel mix + playback, driven by
+  // the headless playback-service).
+  listAudioOutputDevices() { return this._json('/api/audio/output-devices'); },
+  setProjectAudioOutput(projectId, deviceId) {
+    return this._json(`/api/projects/${projectId}/audio-output`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId }) });
+  },
+  setAudioTrackChannel(projectId, trackId, channel) {
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/output-channel`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel }) });
+  },
 };

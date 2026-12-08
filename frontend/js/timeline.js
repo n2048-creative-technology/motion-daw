@@ -1878,6 +1878,34 @@ const Timeline = (() => {
     // creation time) since a different track's values need to replace
     // whatever the previously-opened track left behind — same "always
     // repopulate on open" discipline openClipInfoModal() already uses.
+    const audioExtra = document.getElementById('teAudioExtra');
+    audioExtra.style.display = kind === 'audio' ? '' : 'none';
+    if (kind === 'audio') {
+      // "allow the user to map tracks to real available audio
+      // channels" -- the dropdown's options depend on the PROJECT's
+      // selected audioOutput device (set in the Service modal), not
+      // anything local to this track, so it's rebuilt from the
+      // module's own `project` (kept current by setProject(), same
+      // object this whole module already reads everywhere else) fresh
+      // on every open rather than cached.
+      const chSelect = document.getElementById('teOutputChannel');
+      chSelect.innerHTML = '<option value="">– (unmapped, won\'t play on the installation) –</option>';
+      if (project.audioOutput) {
+        for (let ch = 1; ch <= project.audioOutput.channelCount; ch++) {
+          const opt = document.createElement('option');
+          opt.value = String(ch);
+          opt.textContent = `Channel ${ch}`;
+          chSelect.appendChild(opt);
+        }
+      }
+      chSelect.value = track.outputChannel ? String(track.outputChannel) : '';
+      chSelect.disabled = !project.audioOutput;
+      chSelect.onchange = (e) => {
+        const channel = e.target.value === '' ? null : Number(e.target.value);
+        track.outputChannel = channel;
+        onChange('audio-output-channel', track.id, { channel });
+      };
+    }
     const motionExtra = document.getElementById('teMotionExtra');
     motionExtra.style.display = kind === 'motion' ? '' : 'none';
     if (kind === 'motion') {

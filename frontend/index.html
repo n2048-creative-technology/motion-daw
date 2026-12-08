@@ -164,6 +164,24 @@
       <button id="btnPlaybackServiceStart">▶ Run on device (loop)</button>
       <button id="btnPlaybackServiceStop" disabled>Stop</button>
     </div>
+    <!-- "The server side should identify the available audio output
+         hardware, and allow the user to map tracks to real available
+         audio channels, so the service can run the project with all
+         the correct mappings for the motors, as well as the audio."
+         This is the PROJECT-WIDE half of that: which real ALSA
+         hardware device (server/audio-devices.js) this project's
+         audio plays out of. Per-track CHANNEL mapping on that device
+         lives in each audio track's own edit modal (#teOutputChannel
+         above) — it needs a device selected here first to know how
+         many channels are even available to map to. -->
+    <div class="audio-output-panel" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+      <label style="font-size:12px;color:var(--text-dim)">Audio output device
+        <select id="audioOutputDeviceSelect" style="width:100%;margin-top:4px">
+          <option value="">— none selected —</option>
+        </select>
+      </label>
+      <div id="audioOutputStatus" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
+    </div>
   </div>
 
   <!-- Track name/color editor — a floating modal (same pattern as
@@ -182,6 +200,26 @@
     <div class="track-edit-controls">
       <label>Name <input id="teName" type="text" /></label>
       <label>Color <input id="teColor" type="color" /></label>
+      <!-- AUDIO-TRACK-ONLY: which real hardware channel (on the
+           project's selected audio output device, set in the Service
+           modal below) this track's audio plays out of. "the server
+           side should ... allow the user to map tracks to real
+           available audio channels, so the service can run the
+           project with all the correct mappings for the motors, as
+           well as the audio." Hidden for motion tracks — see
+           openTrackEditModal()'s kind==='audio' check. -->
+      <div id="teAudioExtra" style="display:none">
+        <label>Output channel
+          <select id="teOutputChannel" style="width:100%">
+            <option value="">– (unmapped, won't play on the installation) –</option>
+          </select>
+        </label>
+        <div style="font-size:11px;color:var(--text-dim)">
+          Select an audio output device for the whole project in the
+          Service panel (toolbar) first — channels populate once one's
+          chosen.
+        </div>
+      </div>
       <!-- "The settings and buttons of the automation tracks are still
            on the track. I want them moved to the modal that opens when
            clicking on the track name. Everything except name and the

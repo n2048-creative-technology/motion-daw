@@ -7,8 +7,23 @@
  *
  * Project = {
  *   id, name, createdAt, updatedAt,
+ *   audioOutput: { deviceId, channelCount } | null,  // selected real ALSA
+ *                                       // hardware device (see server/
+ *                                       // audio-devices.js) this project's
+ *                                       // audio plays out of, server-side
+ *                                       // (headless service) AND as a hint
+ *                                       // to the authoring GUI's own
+ *                                       // preview routing. null = not yet
+ *                                       // mapped (falls back to default
+ *                                       // stereo/browser playback).
  *   audioTracks: [{
  *     id, name, color, fileName, filePath,      // filePath relative to projects/audio/<id>/
+ *     outputChannel: number | null,     // 1-based channel index on
+ *                                       // audioOutput.deviceId this
+ *                                       // track's audio is routed to.
+ *                                       // null = unmapped (falls back to
+ *                                       // channel 1, or stereo downmix in
+ *                                       // the browser preview).
  *     markers: [{id, time, label}]
  *   }],
  *   motionTracks: [{
@@ -178,6 +193,7 @@ function createProject(name) {
     name: name || 'Untitled Project',
     createdAt: now,
     updatedAt: now,
+    audioOutput: null,
     audioTracks: [],
     motionTracks: [],
   };
@@ -200,7 +216,26 @@ function loadProject(id) {
   if (!fs.existsSync(p)) return null;
   const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
   migrateAudioTracksToClips(doc);
+  migrateAudioOutputMapping(doc);
   return doc;
+}
+
+// ---------------------------------------------------------------------------
+// Audio output channel mapping migration: an older project on disk predates
+// `audioOutput`/`outputChannel` entirely (both fields were only just added).
+// Backfills both to their explicit "unmapped" default — null — rather than
+// leaving them simply absent, so every OTHER piece of code (the REST route,
+// the frontend UI, the headless playback service) can always assume the
+// fields exist on any loaded doc and just check for null, instead of also
+// having to handle "missing entirely" as a THIRD state alongside "mapped"/
+// "explicitly unmapped". Idempotent and non-destructive — a project that
+// already has these fields (including a real non-null mapping) is left
+// completely untouched.
+function migrateAudioOutputMapping(doc) {
+  if (!('audioOutput' in doc)) doc.audioOutput = null;
+  for (const track of doc.audioTracks || []) {
+    if (!('outputChannel' in track)) track.outputChannel = null;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -339,6 +374,7 @@ function addAudioTrack(doc, { name, color, fileName }) {
     filePath: fileName || null,
     clips: fileName ? [{ id: uuidv4(), fileName, filePath: fileName, startTime: 0 }] : [],
     markers: [],
+    outputChannel: null, // unmapped until the user assigns a real hardware channel (see audio-devices.js / README "Audio output hardware mapping")
     // No mute/pin on audio tracks (removed per explicit request — see
     // this function's git history for the previous `muted`/`pinned`
     // fields if ever needed again). Motion tracks keep their own
@@ -346,6 +382,47 @@ function addAudioTrack(doc, { name, color, fileName }) {
     // playback/recording) — untouched by this removal.
   };
   doc.audioTracks.push(track);
+  return track;
+}
+
+// Sets (or clears, if deviceId is null) the project's real hardware audio
+// output device. channelCount is looked up from the live device list at
+// call time (not trusted from the client) so a stale/forged channelCount
+// can never desync from the actual hardware — see server/index.js's
+// PUT .../audio-output route for where that lookup happens. Any audio
+// track whose existing outputChannel is now OUT OF RANGE for the new
+// device (e.g. switching from a 4-channel interface to a 2-channel one
+// while track 3 was mapped to channel 3) is reset to null (unmapped)
+// rather than left silently pointing at a channel that no longer
+// exists — the user must consciously re-map it, same "don't silently
+// carry forward a now-invalid state" posture as elsewhere in this file.
+function setAudioOutput(doc, device) {
+  doc.audioOutput = device; // { deviceId, channelCount } or null
+  if (device) {
+    for (const track of doc.audioTracks || []) {
+      if (typeof track.outputChannel === 'number' && track.outputChannel > device.channelCount) {
+        track.outputChannel = null;
+      }
+    }
+  }
+}
+
+// Sets one audio track's output channel (1-based) on the project's
+// CURRENTLY selected audioOutput device. Rejects out-of-range channels
+// up front (rather than silently clamping) so a mapping mistake in the
+// UI surfaces immediately as a clear error instead of quietly routing
+// to the wrong/nonexistent channel. Requires a device to already be
+// selected — "map this track to channel 3" is meaningless without
+// first knowing which physical device channel 3 refers to.
+function setAudioTrackChannel(doc, trackId, channel) {
+  const track = doc.audioTracks.find((t) => t.id === trackId);
+  if (!track) throw new Error('track not found');
+  if (channel === null) { track.outputChannel = null; return track; }
+  if (!doc.audioOutput) throw new Error('select an audio output device for this project first');
+  if (!Number.isInteger(channel) || channel < 1 || channel > doc.audioOutput.channelCount) {
+    throw new Error(`channel must be between 1 and ${doc.audioOutput.channelCount} for the selected device`);
+  }
+  track.outputChannel = channel;
   return track;
 }
 
@@ -710,6 +787,8 @@ module.exports = {
   addAudioTrack,
   replaceAudioTrackFile,
   deleteAudioTrack,
+  setAudioOutput,
+  setAudioTrackChannel,
   addClip,
   updateClip,
   deleteClip,
