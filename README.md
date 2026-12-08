@@ -3598,4 +3598,62 @@ via `curl` against the deployed JS/HTML. Cleaned up test-induced data
 drift on the Sample Project's audio clip startTimes afterward,
 restored to the exact known baseline.
 
+## Automation-track settings moved into the name-click modal
+
+"The settings and buttons of the automation tracks are still on the
+track. I want them moved to the modal that opens when clicking on the
+track name. Everything except name and the rec enable."
+
+A motion track's row now shows exactly two things: its name button and
+the Rec (record-arm) checkbox, plus the small live recording-activity
+dot/readout (a passive status indicator, not a setting). Every other
+control — collapse/expand, reorder up/down, Enabled (the renamed mute
+toggle), min/max range, Learn MIDI + current binding display, hardware
+target (node/axis), and Delete track — moved into the SAME modal that
+already opened for editing name/color, in a new motion-track-only
+section (`#teMotionExtra`) that stays hidden for audio tracks (whose
+modal is unchanged — still just name + color).
+
+Every motion-only control applies its change immediately on
+click/change, exactly matching how these controls behaved when they
+were inline on the track head (the shared Apply button still only
+applies name+color, unchanged) — re-bound fresh on every modal open so
+switching between tracks' modals doesn't stack stale listeners from a
+previously-edited track.
+
+One real architectural wrinkle, found and fixed during this work: the
+Learn-MIDI binding text and the Enabled checkbox previously refreshed
+for free whenever `Timeline.render()` rebuilt a track's head DOM (the
+whole row was torn down and rebuilt on every change). Now that those
+controls live in a modal OUTSIDE the track-row DOM, a MIDI binding
+completing via WS (`midi_learned`) or a flag changing from ANOTHER
+connected browser (`track_flags`) while the modal is open would have
+left it silently stale until closed and reopened. Fixed by tracking
+which track's modal is currently open (`currentEditingTrackKind`/
+`currentEditingTrackId`) and adding an explicit
+`Timeline.refreshTrackEditModal(trackId)` call from both WS handlers,
+which no-ops harmlessly if that track's modal isn't the one currently
+open.
+
+**Verified** via real browser automation: confirmed the track head
+DOM now contains only the name button and Rec checkbox (every other
+`data-action`/`data-field` absent); opened the modal and confirmed
+every field populates correctly from a real track's data; clicked
+Enabled off/on, changed min/max, toggled Collapsed, moved a track up
+then back down, set a hardware node/axis, and clicked Learn MIDI —
+each verified both in the DOM and round-tripped through the server's
+API afterward; confirmed Delete track's confirm() dialog gates the
+deletion (canceled it, track still present); confirmed audio tracks'
+modal and track head are completely untouched by this change; and
+confirmed the mid-modal-open refresh actually updates the binding text
+and Learn button live when a learn completes while the modal stays
+open, without needing to close and reopen it.
+
+Pure frontend change (HTML/CSS/JS only) — no production restart
+needed, confirmed live via `curl` against the deployed files. Cleaned
+up substantial test-induced data drift this round (stray audio clip
+startTimes/an extra duplicate Speaker C clip, two motion tracks left
+muted, three stray leftover curve points, altered min/max/hardware-
+target values) — all restored to the project's exact known baseline,
+confirmed via a full post-cleanup data dump.
 

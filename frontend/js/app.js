@@ -1556,6 +1556,12 @@
       track.armed = msg.armed;
       track.muted = msg.muted;
       Timeline.render();
+      // Same reasoning as the midi_learned refresh just below: the
+      // Enabled checkbox now lives inside the track-edit modal, outside
+      // the track-row DOM render() rebuilds, so a flag change from
+      // ANOTHER connected client needs this explicit nudge to show up
+      // if this client currently has the modal open for that track.
+      Timeline.refreshTrackEditModal(msg.trackId);
     });
     Ws.on('midi_learned', (msg) => {
       if (!project || msg.projectId !== project.id) return;
@@ -1564,6 +1570,13 @@
         track.midiBinding = msg.binding;
         learnArmedTrackId = null;
         Timeline.render();
+        // The binding text + "Learn MIDI"/"Move a control…" button now
+        // live inside the track-edit modal, OUTSIDE the track-row DOM
+        // that Timeline.render() rebuilds above — so if that modal is
+        // currently open for THIS track, it needs this explicit nudge
+        // to show the newly-learned binding instead of sitting stale
+        // until the user closes and reopens it.
+        Timeline.refreshTrackEditModal(msg.trackId);
       }
     });
     Ws.on('midi_cc', (msg) => {

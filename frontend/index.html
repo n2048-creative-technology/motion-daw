@@ -155,6 +155,59 @@
     <div class="track-edit-controls">
       <label>Name <input id="teName" type="text" /></label>
       <label>Color <input id="teColor" type="color" /></label>
+      <!-- "The settings and buttons of the automation tracks are still
+           on the track. I want them moved to the modal that opens when
+           clicking on the track name. Everything except name and the
+           rec enable." This whole section is MOTION-TRACK-ONLY (hidden
+           for audio tracks — see openTrackEditModal()'s kind==='motion'
+           check) and holds every control that used to live inline on
+           a motion track's head: reorder, collapse, Enabled, min/max
+           range, Learn MIDI + current binding, hardware target
+           (node/axis), and Delete track. -->
+      <div id="teMotionExtra" style="display:none">
+        <div class="row" style="justify-content:space-between">
+          <span style="font-size:12px;color:var(--text-dim)">Track order</span>
+          <span>
+            <button id="teMoveUp" class="reorder-btn" title="Move track up">▲</button>
+            <button id="teMoveDown" class="reorder-btn" title="Move track down">▼</button>
+          </span>
+        </div>
+        <label title="Collapse this track's lane to a shorter row (just the curve, no extra vertical space) — purely a display preference, has no effect on playback/recording"><input type="checkbox" id="teCollapsed" /> Collapsed (shorter lane)</label>
+        <!-- "The mute checkbox makes no sense on an automation track,
+             rename it to Enabled if the goal is to stream data to the
+             motors while playing or recording." Presentation-only flip
+             — see timeline.js's openTrackEditModal() for why this
+             still writes the underlying `muted` field, inverted. -->
+        <label title="Enabled: stream this track's automation to the motors during playback/recording (unchecked = held/skipped)"><input type="checkbox" id="teEnabled" /> Enabled</label>
+        <div class="row">
+          <label style="flex:1">Min <input id="teMin" type="number" style="width:100%" /></label>
+          <label style="flex:1">Max <input id="teMax" type="number" style="width:100%" /></label>
+        </div>
+        <div class="row" style="justify-content:space-between;align-items:center">
+          <button id="teLearn" class="learn-btn">Learn MIDI</button>
+          <span id="teBindingText" style="font-size:11px;color:var(--text-dim)"></span>
+        </div>
+        <div class="row">
+          <label style="flex:1">Hardware node
+            <select id="teHwNode" style="width:100%" title="Node id (hardware target)">
+              <option value="">–</option>
+              <option value="0">0</option><option value="1">1</option><option value="2">2</option>
+              <option value="3">3</option><option value="4">4</option><option value="5">5</option>
+              <option value="6">6</option><option value="7">7</option><option value="8">8</option>
+            </select>
+          </label>
+          <label style="flex:1">Axis
+            <select id="teHwAxis" style="width:100%">
+              <option value="x">x</option>
+              <option value="y">y</option>
+              <option value="relay">relay</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <button id="teDeleteTrack" style="color:#e15555">🗑 Delete track</button>
+        </div>
+      </div>
       <div class="row" style="justify-content:flex-end;gap:8px">
         <button id="teCancel" data-close-modal>Cancel</button>
         <button id="teApply">Apply</button>

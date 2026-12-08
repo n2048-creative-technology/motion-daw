@@ -1361,34 +1361,30 @@ const Timeline = (() => {
     head.style.fontSize = (11 * scale) + 'px';
     head.style.gap = Math.max(2, 4 * scale) + 'px';
     head.style.padding = `${Math.max(2, 6 * scale)}px ${Math.max(2, 8 * scale)}px`;
-    const bindingText = track.midiBinding
-      ? `${track.midiBinding.device} ch${track.midiBinding.channel} CC${track.midiBinding.controller}`
-      : '(unbound)';
+    // "The settings and buttons of the automation tracks are still on
+    // the track. I want them moved to the modal that opens when
+    // clicking on the track name. Everything except name and the rec
+    // enable." Every control that used to live here (collapse toggle,
+    // move-up/down, Enabled checkbox, min/max, Learn MIDI + binding
+    // text, hardware-target node/axis, Delete track) has moved into
+    // openTrackEditModal()'s motion-only fields section below — opened
+    // by the SAME track-name button that already opened it for
+    // editing name/color, now the single entry point for every motion-
+    // track setting. Only two things remain here: the name button
+    // itself and the Rec (record-arm) checkbox, exactly as asked. The
+    // rec-activity dot/readout stays too, but deliberately as a passive
+    // STATUS indicator (not a setting or a button the user interacts
+    // with) — it's the only way to see live capture is actually
+    // happening DURING a recording pass without opening the modal.
     head.innerHTML = `
       <div class="row">
-        <button class="collapse-toggle" data-action="toggle-collapse" title="${collapsed ? 'Expand' : 'Collapse'} track controls">${collapsed ? '▸' : '▾'}</button>
-        <button class="track-name-trigger" data-action="edit-track" title="Edit name/color">
+        <button class="track-name-trigger" data-action="edit-track" title="Edit name, color, and every other setting for this track">
           <span class="track-color-dot" style="background:${track.color}"></span>
           ${escapeAttr(track.name)}
         </button>
-        <button class="reorder-btn" data-action="move-up" title="Move track up">▲</button>
-        <button class="reorder-btn" data-action="move-down" title="Move track down">▼</button>
       </div>
       <div class="row">
         <label style="font-size:11px" title="Record-arm: include this track in the next recording pass (requires a MIDI binding too)"><input type="checkbox" data-field="armed" ${track.armed ? 'checked' : ''}/> Rec</label>
-        <!-- "The mute checkbox makes no sense on an automation track,
-             rename it to Enabled if the goal is to stream data to the
-             motors while playing or recording." Presentation-only flip:
-             the underlying data model/WS protocol/server logic all
-             still speak 'muted' (every consumer -- computeMoveCommands,
-             handleIncomingMidiCc's capture gate, trackFlags, etc. --
-             is unchanged), but THIS checkbox now reads/writes it
-             inverted so "Enabled" checked means "streaming to the
-             motors" (the natural framing for a hardware-output
-             automation track), not "Mute" checked meaning "silenced"
-             (a mixing-desk/audio framing that doesn't map onto motor
-             control). -->
-        <label style="font-size:11px" title="Enabled: stream this track's automation to the motors during playback/recording (unchecked = held/skipped, same underlying mute gate as before)"><input type="checkbox" data-field="enabled" ${track.muted ? '' : 'checked'}/> Enabled</label>
         <!-- Real-time recording-activity feedback: shows live whether
              CAPTURE is actually happening for THIS track right now,
              beyond just watching the curve line appear on the canvas
@@ -1404,35 +1400,8 @@ const Timeline = (() => {
         <span class="rec-activity-dot" data-rec-dot title="Recording activity for this track"></span>
         <span class="rec-activity-readout" data-rec-readout style="font-size:10px;color:#8b909c"></span>
       </div>
-      <div class="track-head-extra" style="${collapsed ? 'display:none' : ''}">
-        <div class="row">
-          <input type="number" value="${track.min}" data-field="min" style="width:50px" title="min" />
-          <input type="number" value="${track.max}" data-field="max" style="width:50px" title="max" />
-        </div>
-        <div class="row">
-          <button class="learn-btn" data-action="learn">Learn MIDI</button>
-        </div>
-        <div class="row" style="font-size:10px;color:#8b909c">${escapeAttr(bindingText)}</div>
-        <div class="row">
-          <select data-field="hwNode" style="width:50px" title="Node id (hardware target)">
-            <option value="">–</option>
-            ${[0,1,2,3,4,5,6,7,8].map((n) => `<option value="${n}" ${track.hardwareTarget && track.hardwareTarget.nodeId === n ? 'selected' : ''}>${n}</option>`).join('')}
-          </select>
-          <select data-field="hwAxis" style="width:60px">
-            <option value="x" ${track.hardwareTarget && track.hardwareTarget.axis === 'x' ? 'selected' : ''}>x</option>
-            <option value="y" ${track.hardwareTarget && track.hardwareTarget.axis === 'y' ? 'selected' : ''}>y</option>
-            <option value="relay" ${track.hardwareTarget && track.hardwareTarget.axis === 'relay' ? 'selected' : ''}>relay</option>
-          </select>
-        </div>
-        <div class="row">
-          <button data-action="delete" style="font-size:11px;color:#e15555">Delete track</button>
-        </div>
-      </div>
     `;
-    head.querySelector('[data-action="toggle-collapse"]').addEventListener('click', () => toggleCollapsed(track.id));
     head.querySelector('[data-action="edit-track"]').addEventListener('click', () => openTrackEditModal('motion', track));
-    head.querySelector('[data-action="move-up"]').addEventListener('click', () => onChange('motion-reorder', track.id, { direction: 'up' }));
-    head.querySelector('[data-action="move-down"]').addEventListener('click', () => onChange('motion-reorder', track.id, { direction: 'down' }));
     head.querySelector('[data-field="armed"]').addEventListener('change', (e) => {
       track.armed = e.target.checked;
       // WS FIRST, synchronously, with zero delay: this is what the
@@ -1448,48 +1417,6 @@ const Timeline = (() => {
       Ws.send({ type: 'set_track_flags', trackId: track.id, armed: track.armed });
       onChange('motion', track.id, { armed: track.armed });
     });
-    head.querySelector('[data-field="enabled"]').addEventListener('change', (e) => {
-      // Inverted: "Enabled" checked -> muted = false. See this
-      // checkbox's own HTML-comment above for why the display sense
-      // was flipped while the underlying `muted` field/protocol stays
-      // exactly as-is.
-      track.muted = !e.target.checked;
-      // Same WS-first pattern as armed above — see that handler's
-      // comment. Mute additionally matters DURING an active recording
-      // pass (gates capture + live serial output), not just at
-      // arm-time, so this is exactly where the in-memory-authority
-      // architecture earns its keep: no stop/restart of the pass
-      // needed for a mid-pass mute toggle to take effect.
-      Ws.send({ type: 'set_track_flags', trackId: track.id, muted: track.muted });
-      onChange('motion', track.id, { muted: track.muted });
-    });
-    const minInput = head.querySelector('[data-field="min"]');
-    if (minInput) minInput.addEventListener('change', (e) => { track.min = Number(e.target.value); onChange('motion', track.id, { min: track.min }); render(); });
-    const maxInput = head.querySelector('[data-field="max"]');
-    if (maxInput) maxInput.addEventListener('change', (e) => { track.max = Number(e.target.value); onChange('motion', track.id, { max: track.max }); render(); });
-    const learnBtn = head.querySelector('[data-action="learn"]');
-    if (learnBtn) learnBtn.addEventListener('click', (e) => {
-      onChange('midi-learn-arm', track.id, {});
-      e.target.classList.add('learning');
-      e.target.textContent = 'Move a control…';
-    });
-    const deleteBtn = head.querySelector('[data-action="delete"]');
-    if (deleteBtn) deleteBtn.addEventListener('click', () => {
-      if (confirm(`Delete motion track "${track.name}"?`)) onChange('motion-delete', track.id, {});
-    });
-    const hwNodeSel = head.querySelector('[data-field="hwNode"]');
-    const hwAxisSel = head.querySelector('[data-field="hwAxis"]');
-    if (hwNodeSel && hwAxisSel) {
-      const updateHwTarget = () => {
-        const nodeVal = hwNodeSel.value;
-        const axis = hwAxisSel.value;
-        const hardwareTarget = nodeVal === '' ? null : { nodeId: Number(nodeVal), axis };
-        track.hardwareTarget = hardwareTarget;
-        onChange('motion', track.id, { hardwareTarget });
-      };
-      hwNodeSel.addEventListener('change', updateHwTarget);
-      hwAxisSel.addEventListener('change', updateHwTarget);
-    }
 
     const lane = document.createElement('div');
     lane.className = 'track-lane';
@@ -1824,7 +1751,21 @@ const Timeline = (() => {
   // track head is collapsed to its minimum width. 'kind' is 'audio' or
   // 'motion', matching onChange's existing first argument so Apply can
   // persist through the exact same path the old inline inputs used. ----
+  let currentEditingTrackKind = null;
+  let currentEditingTrackId = null;
   function openTrackEditModal(kind, track) {
+    // Tracked at module level so a 'midi_learned' WS message arriving
+    // WHILE this modal is open (see app.js's Ws.on('midi_learned', ...)
+    // + refreshTrackEditModal() below) can refresh the binding text/
+    // Learn button in place, instead of the user seeing a stale "Move a
+    // control…" button forever until they close and reopen the modal.
+    // Previously this "just worked" because Timeline.render() rebuilt
+    // the entire inline track head on every change — now that these
+    // controls live in a modal OUTSIDE the track-row DOM, render()
+    // rebuilding the row no longer touches them, so this explicit path
+    // is needed to replace that behavior.
+    currentEditingTrackKind = kind;
+    currentEditingTrackId = track.id;
     // openModal/closeAllModals are app.js globals (plain <script>, same
     // top-level scope as Timeline — see app.js's MODAL_IDS, which
     // includes 'trackEditModal'). Reusing them (rather than duplicating
@@ -1838,6 +1779,94 @@ const Timeline = (() => {
     nameInput.value = track.name;
     colorInput.value = track.color;
 
+    // "The settings and buttons of the automation tracks are still on
+    // the track. I want them moved to the modal that opens when
+    // clicking on the track name. Everything except name and the rec
+    // enable." This section is MOTION-ONLY — hidden entirely for audio
+    // tracks, which still only need name+color here (unchanged). Every
+    // field is populated fresh on EVERY open (not just once at modal-
+    // creation time) since a different track's values need to replace
+    // whatever the previously-opened track left behind — same "always
+    // repopulate on open" discipline openClipInfoModal() already uses.
+    const motionExtra = document.getElementById('teMotionExtra');
+    motionExtra.style.display = kind === 'motion' ? '' : 'none';
+    if (kind === 'motion') {
+      document.getElementById('teCollapsed').checked = isCollapsed(track.id);
+      // Inverted display, same reasoning as the old inline checkbox's
+      // own comment (now removed from the track head): "Enabled"
+      // checked means "streaming to the motors" — the natural framing
+      // for a hardware-output automation track — while the underlying
+      // `muted` field/WS protocol/server logic are all UNCHANGED and
+      // still speak `muted` everywhere else in the codebase.
+      document.getElementById('teEnabled').checked = !track.muted;
+      document.getElementById('teMin').value = track.min;
+      document.getElementById('teMax').value = track.max;
+      const bindingText = track.midiBinding
+        ? `${track.midiBinding.device} ch${track.midiBinding.channel} CC${track.midiBinding.controller}`
+        : '(unbound)';
+      document.getElementById('teBindingText').textContent = bindingText;
+      const learnBtn = document.getElementById('teLearn');
+      learnBtn.classList.remove('learning');
+      learnBtn.textContent = 'Learn MIDI';
+      document.getElementById('teHwNode').value = track.hardwareTarget ? String(track.hardwareTarget.nodeId) : '';
+      document.getElementById('teHwAxis').value = (track.hardwareTarget && track.hardwareTarget.axis) || 'x';
+
+      // Every motion-only control applies its change IMMEDIATELY (not
+      // deferred to the shared Apply button below), matching exactly
+      // how these controls behaved when they were inline on the track
+      // head — Apply there has only ever applied name+color, and
+      // changing that now (making Apply also gate these) would be a
+      // silent behavior change nobody asked for. Re-bound on every
+      // open via .onclick/.onchange assignment (not addEventListener),
+      // same pattern openClipInfoModal() already uses, so re-opening
+      // for a DIFFERENT track doesn't stack listeners against the
+      // previous track's closure.
+      document.getElementById('teCollapsed').onchange = (e) => {
+        if (e.target.checked !== isCollapsed(track.id)) toggleCollapsed(track.id);
+      };
+      document.getElementById('teEnabled').onchange = (e) => {
+        track.muted = !e.target.checked;
+        // WS-first, same architecture as armed (see renderMotionTrack's
+        // own 'armed' handler) — mute also matters DURING an active
+        // recording pass (gates capture + live serial output), so no
+        // stop/restart of the pass is needed for this to take effect.
+        Ws.send({ type: 'set_track_flags', trackId: track.id, muted: track.muted });
+        onChange('motion', track.id, { muted: track.muted });
+      };
+      document.getElementById('teMin').onchange = (e) => {
+        track.min = Number(e.target.value);
+        onChange('motion', track.id, { min: track.min });
+        render();
+      };
+      document.getElementById('teMax').onchange = (e) => {
+        track.max = Number(e.target.value);
+        onChange('motion', track.id, { max: track.max });
+        render();
+      };
+      learnBtn.onclick = (e) => {
+        onChange('midi-learn-arm', track.id, {});
+        e.target.classList.add('learning');
+        e.target.textContent = 'Move a control…';
+      };
+      const updateHwTarget = () => {
+        const nodeVal = document.getElementById('teHwNode').value;
+        const axis = document.getElementById('teHwAxis').value;
+        const hardwareTarget = nodeVal === '' ? null : { nodeId: Number(nodeVal), axis };
+        track.hardwareTarget = hardwareTarget;
+        onChange('motion', track.id, { hardwareTarget });
+      };
+      document.getElementById('teHwNode').onchange = updateHwTarget;
+      document.getElementById('teHwAxis').onchange = updateHwTarget;
+      document.getElementById('teMoveUp').onclick = () => onChange('motion-reorder', track.id, { direction: 'up' });
+      document.getElementById('teMoveDown').onclick = () => onChange('motion-reorder', track.id, { direction: 'down' });
+      document.getElementById('teDeleteTrack').onclick = () => {
+        if (confirm(`Delete motion track "${track.name}"?`)) {
+          onChange('motion-delete', track.id, {});
+          closeAllModals();
+        }
+      };
+    }
+
     document.getElementById('teApply').onclick = () => {
       const newName = nameInput.value.trim() || track.name;
       const newColor = colorInput.value;
@@ -1847,6 +1876,32 @@ const Timeline = (() => {
       closeAllModals();
       render();
     };
+  }
+
+  // Called from app.js's Ws.on('midi_learned', ...) handler so a
+  // binding completed WHILE the modal is open refreshes the binding
+  // text + Learn button in place — see openTrackEditModal()'s own
+  // comment on currentEditingTrackKind/currentEditingTrackId for why
+  // this explicit refresh path is needed now that these controls live
+  // outside the track-row DOM that render() rebuilds. No-ops harmlessly
+  // if the modal isn't currently open for a motion track (e.g. the user
+  // already closed it, or a DIFFERENT track's learn just completed).
+  function refreshTrackEditModal(trackId) {
+    if (currentEditingTrackKind !== 'motion' || currentEditingTrackId !== trackId) return;
+    const track = (project.motionTracks || []).find((t) => t.id === trackId);
+    if (!track) return;
+    const enabledEl = document.getElementById('teEnabled');
+    if (enabledEl) enabledEl.checked = !track.muted;
+    const bindingText = track.midiBinding
+      ? `${track.midiBinding.device} ch${track.midiBinding.channel} CC${track.midiBinding.controller}`
+      : '(unbound)';
+    const bindingEl = document.getElementById('teBindingText');
+    if (bindingEl) bindingEl.textContent = bindingText;
+    const learnBtn = document.getElementById('teLearn');
+    if (learnBtn) {
+      learnBtn.classList.remove('learning');
+      learnBtn.textContent = 'Learn MIDI';
+    }
   }
 
   // ---- Clip info modal ("when double clicking or tapping on an audio
@@ -1963,7 +2018,7 @@ const Timeline = (() => {
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
-    isTouchMultiSelect, setTouchMultiSelect,
+    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };
 })();

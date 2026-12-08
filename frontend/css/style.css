@@ -164,6 +164,15 @@ select, input {
 .modal-dialog .track-edit-controls { display: flex; flex-direction: column; gap: 10px; min-width: 240px; }
 .modal-dialog .track-edit-controls input[type="text"] { width: 100%; }
 .modal-dialog .track-edit-controls input[type="color"] { width: 100%; min-height: 36px; }
+/* "Everything except name and the rec enable" moved off a motion
+   track's head into this modal section (see timeline.js's
+   renderMotionTrack + openTrackEditModal) — same column-stack gap as
+   the rest of .track-edit-controls, widened slightly (320px vs 240px)
+   since it holds more fields (min/max side-by-side, hw node/axis
+   side-by-side) that need room to not feel cramped. */
+#teMotionExtra { display: flex; flex-direction: column; gap: 10px; min-width: 320px; }
+#teMotionExtra input[type="number"], #teMotionExtra select { width: 100%; }
+#teMotionExtra .reorder-btn { flex: none; width: 28px; }
 /* Clip info modal ("when double clicking or tapping on an audio clip, i
    want to open a floating modal menu that shows information about the
    clip, and allows to set the start position, track, and an option to
