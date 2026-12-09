@@ -50,9 +50,20 @@ class SerialLink extends EventEmitter {
   static permissionHint(path) {
     const { group } = SerialLink.access(path);
     const user = require('os').userInfo().username;
-    return group
-      ? `Permission denied opening ${path}: it belongs to the "${group}" group and the server runs as "${user}", who isn't in it. Fix once: sudo usermod -aG ${group} ${user} — then log out and back in (or reboot) and restart the server.`
-      : `Permission denied opening ${path}: the server's user ("${user}") can't read/write it.`;
+    if (!group) return `Permission denied opening ${path}: the server's user ("${user}") can't read/write it.`;
+    // In the group on paper (/etc/group) but not in this process: the server
+    // was started from a login session older than the usermod.
+    let listed = false;
+    let gid = null;
+    try {
+      const line = fs.readFileSync('/etc/group', 'utf8').split('\n').find((l) => l.split(':')[0] === group);
+      if (line) { gid = Number(line.split(':')[2]); listed = line.split(':')[3].split(',').includes(user); }
+    } catch (e) { /* unknown */ }
+    const has = gid !== null && typeof process.getgroups === 'function' && process.getgroups().includes(gid);
+    if (listed && !has) {
+      return `Permission denied opening ${path}: "${user}" is in the "${group}" group now, but this server was started from a login session that predates that, so it doesn't have the group yet. Log out of the desktop and back in (or reboot) and start the server again — or, right away, in the server's terminal: stop it, run "newgrp ${group}", then "npm start" again.`;
+    }
+    return `Permission denied opening ${path}: it belongs to the "${group}" group and the server runs as "${user}", who isn't in it. Fix once: sudo usermod -aG ${group} ${user} — then log out and back in (or reboot) and restart the server.`;
   }
 
   static async listPorts() {
