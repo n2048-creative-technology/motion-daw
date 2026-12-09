@@ -58,6 +58,32 @@ class PlaybackService {
     this.lastTickAtMs = null;
     this.interval = null;
     this.audioError = null; // last audio render/start failure, surfaced via status() — motion keeps running regardless
+    this._resetMotionStats();
+  }
+
+  // What the motion side is actually doing, for status(): moves written to
+  // the Master in the last second, the last one, and why nothing is going
+  // out when nothing is.
+  _resetMotionStats() {
+    this.movesSent = 0;
+    this.moveTimes = [];
+    this.lastMove = null;
+    this.motionIdle = null;
+  }
+
+  motionStatus() {
+    const now = performance.now();
+    this.moveTimes = this.moveTimes.filter((t) => now - t < 1000);
+    let warning = null;
+    if (this.isRunning) {
+      const linked = ((this.doc && this.doc.motionTracks) || []).filter((t) => t.hardwareTarget && t.hardwareTarget.nodeId !== undefined);
+      const active = linked.filter((t) => !t.muted && t.curve && (t.curve.points || []).length);
+      if (!this.serialLink.isOpen) warning = 'serial not connected: no moves are sent (MIDI/HW → Connect)';
+      else if (!linked.length) warning = 'no motion track is linked to a hardware node';
+      else if (!active.length) warning = 'the linked motion tracks are disabled or have no points';
+      else if (this.motionIdle) warning = this.motionIdle;
+    }
+    return { movesPerSec: this.moveTimes.length, movesSent: this.movesSent, lastMove: this.lastMove, motionWarning: warning };
   }
 
   get isRunning() {
@@ -75,6 +101,7 @@ class PlaybackService {
       elapsedMs: this.startedAtMs ? performance.now() - this.startedAtMs : 0,
       audioPlaying: this.audioPlayer.isPlaying,
       audioOutput: this.doc && this.doc.audioOutput ? this.doc.audioOutput.deviceId : null,
+      ...this.motionStatus(),
       audioError: this.audioError || (this.isRunning && this.doc && this.doc.audioOutput && !this.audioPlayer.isPlaying ? (this.audioPlayer.lastError || 'audio is not playing') : null),
     };
   }
@@ -116,6 +143,7 @@ class PlaybackService {
     this.projectName = doc.name;
     this.doc = doc;
     this.audioError = null;
+    this._resetMotionStats();
 
     let audioDurationSec = 0;
     if (doc.audioOutput) {
@@ -175,9 +203,19 @@ class PlaybackService {
       this.loopCount += 1;
     }
     if (!this.doc || !this.serialLink.isOpen) return;
-    for (const cmd of computeMoveCommands(this.doc.motionTracks, this.position)) {
-      try { this.serialLink.move(cmd); } catch (e) { /* not connected */ }
+    const cmds = computeMoveCommands(this.doc.motionTracks, this.position);
+    this.motionIdle = cmds.length ? null : 'nothing to send at this position';
+    for (const cmd of cmds) {
+      try {
+        this.serialLink.move(cmd);
+        this.movesSent += 1;
+        this.moveTimes.push(now);
+        this.lastMove = cmd;
+      } catch (e) {
+        this.motionIdle = `serial write failed: ${e.message}`;
+      }
     }
+    if (this.moveTimes.length > 200) this.moveTimes = this.moveTimes.slice(-100);
   }
 }
 

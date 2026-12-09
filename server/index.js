@@ -632,6 +632,9 @@ app.post('/api/playback-service/start', async (req, res) => {
     if (!doc) return res.status(404).json({ error: 'project not found' });
     await transportAudio.stop(); // the service takes over the audio output
     await playbackService.start(req.body.projectId);
+    const linked = (doc.motionTracks || []).filter((t) => t.hardwareTarget && t.hardwareTarget.nodeId !== undefined)
+      .map((t) => `${t.name}→node ${t.hardwareTarget.nodeId}/${t.hardwareTarget.axis}${t.muted ? ' (disabled)' : ''}`);
+    console.log(`[service] looping "${doc.name}"; serial ${serialLink.isOpen ? serialLink.path : 'NOT connected'}; hardware tracks: ${linked.join(', ') || 'none'}`);
     broadcast({ type: 'playback_service', ...playbackService.status() });
     res.json(playbackService.status());
   } catch (e) {
@@ -974,6 +977,9 @@ const idleDrive = new Map(); // bindingKey -> { lastSentAt, pending, timer }
 
 function driveIdleHardware(msg) {
   if (!serialLink.isOpen) return;
+  // The playback service owns the motors while it runs (same rule as the
+  // transport ticker): a touched — or noisy — fader must not fight it.
+  if (playbackService.isRunning) return;
   const key = bindingKey(msg);
   const st = idleDrive.get(key) || { lastSentAt: 0, pending: null, timer: null };
   idleDrive.set(key, st);
@@ -990,7 +996,7 @@ function driveIdleHardware(msg) {
       st.timer = null;
       const m = st.pending;
       st.pending = null;
-      if (!m || transport.state === 'playing' || transport.state === 'recording') return;
+      if (!m || transport.state === 'playing' || transport.state === 'recording' || playbackService.isRunning) return;
       st.lastSentAt = performance.now();
       sendIdleMoves(m);
     }, IDLE_DRIVE_INTERVAL_MS - (now - st.lastSentAt));

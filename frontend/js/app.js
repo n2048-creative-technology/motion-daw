@@ -1612,8 +1612,13 @@
       return;
     }
     const audio = status.audioError ? ` — ⚠ ${status.audioError}` : status.audioOutput ? ' — ♪ audio' : ' — motion only (audio is set to This browser)';
-    pill.textContent = `looping "${status.projectName}" — pos ${status.position.toFixed(1)}s/${status.durationSec.toFixed(1)}s, loop #${status.loopCount}, up ${formatElapsed(status.elapsedMs)}${audio}`;
-    pill.title = status.audioError || '';
+    const lm = status.lastMove;
+    const fmt = (v) => (typeof v === 'number' ? v.toFixed(0) : '–');
+    const motion = status.motionWarning
+      ? ` — ⚠ motors: ${status.motionWarning}`
+      : ` — motors: ${status.movesPerSec || 0} moves/s${lm ? ` (node ${lm.node}: x ${fmt(lm.x)} y ${fmt(lm.y)})` : ''}`;
+    pill.textContent = `looping "${status.projectName}" — pos ${status.position.toFixed(1)}s/${status.durationSec.toFixed(1)}s, loop #${status.loopCount}, up ${formatElapsed(status.elapsedMs)}${audio}${motion}`;
+    pill.title = [status.audioError, status.motionWarning].filter(Boolean).join('\n');
   }
 
   let serialError = '';
