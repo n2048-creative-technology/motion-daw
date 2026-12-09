@@ -126,9 +126,6 @@ const Api = {
   reorderTracks(projectId, field, order) {
     return this._json(`/api/projects/${projectId}/${field}/order`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order }) });
   },
-  addAudioMarker(projectId, trackId, time, label) {
-    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
-  },
 
   addMotionTrack(projectId, body) {
     return this._json(`/api/projects/${projectId}/motion-tracks`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
@@ -139,8 +136,16 @@ const Api = {
   deleteMotionTrack(projectId, trackId) {
     return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}`, { method: 'DELETE' });
   },
-  addMotionMarker(projectId, trackId, time, label) {
-    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
+
+  // kind: 'audio' | 'motion'
+  addMarker(projectId, kind, trackId, time, label) {
+    return this._json(`/api/projects/${projectId}/${kind}-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
+  },
+  updateMarker(projectId, kind, trackId, markerId, patch) {
+    return this._json(`/api/projects/${projectId}/${kind}-tracks/${trackId}/markers/${markerId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+  },
+  deleteMarker(projectId, kind, trackId, markerId) {
+    return this._json(`/api/projects/${projectId}/${kind}-tracks/${trackId}/markers/${markerId}`, { method: 'DELETE' });
   },
 
   addPoint(projectId, trackId, point) {

@@ -1254,6 +1254,7 @@ const Timeline = (() => {
     const row = document.createElement('div');
     row.className = 'track-row audio-track';
     row.dataset.trackId = track.id;
+    row.addEventListener('mouseenter', () => { hoveredTrack = { kind: 'audio', id: track.id }; });
 
     const collapsed = isCollapsed(track.id);
     const headH = audioLaneHeight(collapsed);
@@ -1377,11 +1378,9 @@ const Timeline = (() => {
     }
 
     lane.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.marker-flag')) return; // that's "edit this marker"
       const rect = lane.getBoundingClientRect();
-      const t = xToTime(e.clientX - rect.left);
-      const label = prompt('Marker label (optional):', '');
-      if (label === null) return;
-      onChange('audio-marker-add', track.id, { time: t, label });
+      addMarker('audio', track.id, xToTime(e.clientX - rect.left));
     });
 
     row.appendChild(head);
@@ -1394,6 +1393,7 @@ const Timeline = (() => {
     const row = document.createElement('div');
     row.className = 'track-row motion-track';
     row.dataset.trackId = track.id;
+    row.addEventListener('mouseenter', () => { hoveredTrack = { kind: 'motion', id: track.id }; });
 
     const collapsed = isCollapsed(track.id);
     const headH = motionLaneHeight(collapsed);
@@ -1891,6 +1891,10 @@ const Timeline = (() => {
     const colorInput = document.getElementById('teColor');
     nameInput.value = track.name;
     colorInput.value = track.color;
+    document.getElementById('teAddMarker').onclick = () => {
+      window.closeAllModals();
+      addMarker(kind, track.id, playheadSec);
+    };
 
     // "The settings and buttons of the automation tracks are still on
     // the track. I want them moved to the modal that opens when
@@ -2167,19 +2171,77 @@ const Timeline = (() => {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
   }
 
+  // ---- Markers: labelled time flags on any track ----
+  // Click a flag: jump there. Double-click / double-tap: edit (label, time)
+  // or delete. Added with double-click on an audio lane, the track dialog's
+  // "＋ Marker at playhead", or M over a track (app.js).
+  let lastFlagTap = { id: null, at: 0 };
   function renderMarkers(lane, track, totalWidth, kind) {
     (track.markers || []).forEach((m) => {
       const flag = document.createElement('div');
       flag.className = 'marker-flag';
+      flag.dataset.markerId = m.id;
       flag.style.left = timeToX(m.time) + 'px';
-      flag.dataset.label = m.label || '';
-      flag.title = `${m.label || 'marker'} @ ${m.time.toFixed(2)}s (click to jump)`;
+      flag.dataset.label = m.label || '⚑';
+      flag.title = `${m.label || 'marker'} @ ${m.time.toFixed(2)}s — click to jump, double-click to edit or delete`;
+      // keep the lane underneath from starting a point add / drag / marquee
+      for (const ev of ['mousedown', 'touchstart', 'dblclick']) flag.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
       flag.addEventListener('click', (e) => {
         e.stopPropagation();
+        const now = performance.now();
+        // detected by hand: iOS Safari doesn't fire dblclick for taps
+        if (lastFlagTap.id === m.id && now - lastFlagTap.at < 400) {
+          lastFlagTap = { id: null, at: 0 };
+          openMarkerModal(kind, track.id, m.id);
+          return;
+        }
+        lastFlagTap = { id: m.id, at: now };
         if (onSeek) onSeek(m.time);
       });
       lane.appendChild(flag);
     });
+  }
+
+  function addMarker(kind, trackId, time) {
+    const label = prompt(`Marker label (optional) — at ${time.toFixed(2)}s:`, '');
+    if (label === null) return;
+    onChange('marker-add', trackId, { kind, time: Math.max(0, time), label });
+  }
+
+  // The track the pointer was last over, for the M shortcut.
+  let hoveredTrack = null;
+  function addMarkerAtPlayhead() {
+    if (!hoveredTrack || !project) return false;
+    const list = hoveredTrack.kind === 'audio' ? project.audioTracks : project.motionTracks;
+    if (!(list || []).some((t) => t.id === hoveredTrack.id)) return false;
+    addMarker(hoveredTrack.kind, hoveredTrack.id, playheadSec);
+    return true;
+  }
+
+  function openMarkerModal(kind, trackId, markerId) {
+    const list = kind === 'audio' ? project.audioTracks : project.motionTracks;
+    const track = (list || []).find((t) => t.id === trackId);
+    const marker = track && (track.markers || []).find((m) => m.id === markerId);
+    if (!marker) return;
+    document.getElementById('mkTitle').textContent = `Marker on ${track.name}`;
+    const label = document.getElementById('mkLabel');
+    const time = document.getElementById('mkTime');
+    label.value = marker.label || '';
+    time.value = marker.time.toFixed(2);
+    window.openModal('markerModal');
+    const save = () => {
+      const t = Number(time.value);
+      if (!Number.isFinite(t) || t < 0) { alert('Time must be a number of seconds, 0 or more.'); return; }
+      onChange('marker-update', trackId, { kind, markerId, time: t, label: label.value });
+      window.closeAllModals();
+    };
+    document.getElementById('mkApply').onclick = save;
+    label.onkeydown = time.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } };
+    document.getElementById('mkDelete').onclick = () => {
+      onChange('marker-delete', trackId, { kind, markerId });
+      window.closeAllModals();
+    };
+    setTimeout(() => label.focus(), 0);
   }
 
   function escapeAttr(s) {
@@ -2213,7 +2275,7 @@ const Timeline = (() => {
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
-    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes,
+    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPlayhead,
     previewClipMove, previewMotionPoints,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };

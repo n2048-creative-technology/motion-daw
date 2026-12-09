@@ -537,9 +537,21 @@
         case 'audio':
           await Api.patchAudioTrack(project.id, trackId, data);
           break;
-        case 'audio-marker-add': {
-          const marker = await Api.addAudioMarker(project.id, trackId, data.time, data.label);
-          project.audioTracks.find((t) => t.id === trackId).markers.push(marker);
+        case 'marker-add':
+        case 'marker-update':
+        case 'marker-delete': {
+          const track = (data.kind === 'audio' ? project.audioTracks : project.motionTracks).find((t) => t.id === trackId);
+          if (!track) break;
+          if (!Array.isArray(track.markers)) track.markers = [];
+          if (kind === 'marker-add') {
+            track.markers.push(await Api.addMarker(project.id, data.kind, trackId, data.time, data.label));
+          } else if (kind === 'marker-update') {
+            const saved = await Api.updateMarker(project.id, data.kind, trackId, data.markerId, { time: data.time, label: data.label });
+            track.markers = track.markers.map((m) => (m.id === saved.id ? saved : m));
+          } else {
+            await Api.deleteMarker(project.id, data.kind, trackId, data.markerId);
+            track.markers = track.markers.filter((m) => m.id !== data.markerId);
+          }
           Timeline.render();
           break;
         }
@@ -1078,6 +1090,11 @@
         e.preventDefault();
         toggleRecord();
         break;
+      case 'm':
+      case 'M':
+        // marker at the playhead on the track under the mouse
+        if (Timeline.addMarkerAtPlayhead()) e.preventDefault();
+        break;
       case 'Home':
         e.preventDefault();
         gotoStart();
@@ -1177,7 +1194,7 @@
   // existing handleKeydown Escape case below, alongside its existing
   // clear-selection/close-point-editor behavior — Escape now has ONE
   // consistent "back out of whatever's open" meaning across the app).
-  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal', 'clipInfoModal', 'mobileMenuModal', 'pointEditor', 'shortcutsPopover'];
+  const MODAL_IDS = ['projectModal', 'midiModal', 'serviceModal', 'trackEditModal', 'clipInfoModal', 'mobileMenuModal', 'pointEditor', 'shortcutsPopover', 'markerModal'];
   function openModal(id) {
     closeAllModals();
     el('modalBackdrop').style.display = 'block';

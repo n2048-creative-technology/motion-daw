@@ -400,29 +400,6 @@ app.delete('/api/projects/:id/audio-tracks/:trackId', (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/projects/:id/audio-tracks/:trackId/markers', (req, res) => {
-  const doc = store.loadProject(req.params.id);
-  if (!doc) return res.status(404).json({ error: 'not found' });
-  try {
-    const track = store.findAudioTrack(doc, req.params.trackId);
-    const marker = { id: uuidv4(), time: req.body.time, label: req.body.label || '' };
-    track.markers.push(marker);
-    store.saveProject(doc);
-    res.json(marker);
-  } catch (e) {
-    res.status(400).json({ error: e.message });
-  }
-});
-
-app.delete('/api/projects/:id/audio-tracks/:trackId/markers/:markerId', (req, res) => {
-  const doc = store.loadProject(req.params.id);
-  if (!doc) return res.status(404).json({ error: 'not found' });
-  const track = store.findAudioTrack(doc, req.params.trackId);
-  track.markers = track.markers.filter((m) => m.id !== req.params.markerId);
-  store.saveProject(doc);
-  res.json({ ok: true });
-});
-
 // ---- Motion tracks ----
 
 app.post('/api/projects/:id/motion-tracks', (req, res) => {
@@ -473,15 +450,65 @@ app.delete('/api/projects/:id/motion-tracks/:trackId', (req, res) => {
   res.json({ ok: true });
 });
 
-app.post('/api/projects/:id/motion-tracks/:trackId/markers', (req, res) => {
-  const doc = store.loadProject(req.params.id);
-  if (!doc) return res.status(404).json({ error: 'not found' });
-  const track = store.findMotionTrack(doc, req.params.trackId);
-  const marker = { id: uuidv4(), time: req.body.time, label: req.body.label || '' };
-  track.markers.push(marker);
-  store.saveProject(doc);
-  res.json(marker);
-});
+// ---- Markers (labelled time flags) on audio and motion tracks ----
+// Same routes for both kinds: /audio-tracks/... and /motion-tracks/...
+function markerTrack(doc, kind, trackId) {
+  const track = kind === 'audio' ? store.findAudioTrack(doc, trackId) : store.findMotionTrack(doc, trackId);
+  if (!Array.isArray(track.markers)) track.markers = [];
+  return track;
+}
+function markerFields(body, partial) {
+  const out = {};
+  if (body.time !== undefined || !partial) {
+    const t = Number(body.time);
+    if (!Number.isFinite(t) || t < 0) throw new Error('marker time must be a number of seconds ≥ 0');
+    out.time = t;
+  }
+  if (body.label !== undefined || !partial) out.label = String(body.label || '').slice(0, 80);
+  return out;
+}
+for (const kind of ['audio', 'motion']) {
+  const base = `/api/projects/:id/${kind}-tracks/:trackId/markers`;
+  app.post(base, (req, res) => {
+    const doc = store.loadProject(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'not found' });
+    try {
+      const track = markerTrack(doc, kind, req.params.trackId);
+      const marker = { id: uuidv4(), ...markerFields(req.body, false) };
+      track.markers.push(marker);
+      store.saveProject(doc);
+      res.json(marker);
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  app.patch(`${base}/:markerId`, (req, res) => {
+    const doc = store.loadProject(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'not found' });
+    try {
+      const track = markerTrack(doc, kind, req.params.trackId);
+      const marker = track.markers.find((m) => m.id === req.params.markerId);
+      if (!marker) return res.status(404).json({ error: 'marker not found' });
+      Object.assign(marker, markerFields(req.body, true));
+      store.saveProject(doc);
+      res.json(marker);
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+  app.delete(`${base}/:markerId`, (req, res) => {
+    const doc = store.loadProject(req.params.id);
+    if (!doc) return res.status(404).json({ error: 'not found' });
+    try {
+      const track = markerTrack(doc, kind, req.params.trackId);
+      track.markers = track.markers.filter((m) => m.id !== req.params.markerId);
+      store.saveProject(doc);
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(400).json({ error: e.message });
+    }
+  });
+}
 
 // ---- Curve editing (mouse point authoring) ----
 
