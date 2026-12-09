@@ -1255,6 +1255,7 @@ const Timeline = (() => {
     row.className = 'track-row audio-track';
     row.dataset.trackId = track.id;
     row.addEventListener('mouseenter', () => { hoveredTrack = { kind: 'audio', id: track.id }; });
+    row.addEventListener('pointerdown', () => { hoveredTrack = { kind: 'audio', id: track.id }; }, true);
 
     const collapsed = isCollapsed(track.id);
     const headH = audioLaneHeight(collapsed);
@@ -1394,6 +1395,7 @@ const Timeline = (() => {
     row.className = 'track-row motion-track';
     row.dataset.trackId = track.id;
     row.addEventListener('mouseenter', () => { hoveredTrack = { kind: 'motion', id: track.id }; });
+    row.addEventListener('pointerdown', () => { hoveredTrack = { kind: 'motion', id: track.id }; }, true);
 
     const collapsed = isCollapsed(track.id);
     const headH = motionLaneHeight(collapsed);
@@ -2262,11 +2264,49 @@ const Timeline = (() => {
     return true;
   }
 
+  // The toolbar's ⚑ Marker button (touch-friendly): pick the track, label
+  // and time (prefilled with the playhead) in the marker dialog.
+  function openAddMarkerDialog() {
+    if (!project) return;
+    const tracks = [
+      ...(project.audioTracks || []).map((t) => ({ kind: 'audio', t })),
+      ...(project.motionTracks || []).map((t) => ({ kind: 'motion', t })),
+    ];
+    if (!tracks.length) { alert('Add a track first.'); return; }
+    const sel = document.getElementById('mkTrack');
+    sel.innerHTML = tracks.map(({ kind, t }) => `<option value="${kind}:${t.id}">${kind === 'audio' ? '🔊' : '〰'} ${escapeHtmlLocal(t.name)}</option>`).join('');
+    const remembered = hoveredTrack && tracks.some(({ kind, t }) => kind === hoveredTrack.kind && t.id === hoveredTrack.id);
+    sel.value = remembered ? `${hoveredTrack.kind}:${hoveredTrack.id}` : `${tracks.find((x) => x.kind === 'motion') ? 'motion' : 'audio'}:${(tracks.find((x) => x.kind === 'motion') || tracks[0]).t.id}`;
+    document.getElementById('mkTrackRow').style.display = '';
+    document.getElementById('mkTitle').textContent = 'Add marker';
+    const label = document.getElementById('mkLabel');
+    const time = document.getElementById('mkTime');
+    label.value = '';
+    time.value = playheadSec.toFixed(2);
+    document.getElementById('mkDelete').style.display = 'none';
+    document.getElementById('mkApply').textContent = 'Add';
+    window.openModal('markerModal');
+    const add = () => {
+      const t = Number(time.value);
+      if (!Number.isFinite(t) || t < 0) { alert('Time must be a number of seconds, 0 or more.'); return; }
+      const [kind, trackId] = sel.value.split(':');
+      hoveredTrack = { kind, id: trackId };
+      onChange('marker-add', trackId, { kind, time: t, label: label.value });
+      window.closeAllModals();
+    };
+    document.getElementById('mkApply').onclick = add;
+    label.onkeydown = time.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+    setTimeout(() => label.focus(), 0);
+  }
+
   function openMarkerModal(kind, trackId, markerId) {
     const list = kind === 'audio' ? project.audioTracks : project.motionTracks;
     const track = (list || []).find((t) => t.id === trackId);
     const marker = track && (track.markers || []).find((m) => m.id === markerId);
     if (!marker) return;
+    document.getElementById('mkTrackRow').style.display = 'none';
+    document.getElementById('mkDelete').style.display = '';
+    document.getElementById('mkApply').textContent = 'Save';
     document.getElementById('mkTitle').textContent = `Marker on ${track.name}`;
     const label = document.getElementById('mkLabel');
     const time = document.getElementById('mkTime');
@@ -2319,7 +2359,7 @@ const Timeline = (() => {
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
-    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPlayhead, previewMarkerMove,
+    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPlayhead, previewMarkerMove, openAddMarkerDialog,
     previewClipMove, previewMotionPoints,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };

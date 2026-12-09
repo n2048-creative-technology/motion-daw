@@ -199,6 +199,7 @@
   <div id="markerModal" class="modal-dialog" style="display:none">
     <div class="modal-dialog-header"><strong id="mkTitle">Marker</strong><button class="modal-close" data-close-modal>✕</button></div>
     <div class="track-edit-controls">
+      <label id="mkTrackRow">Track <select id="mkTrack" style="width:100%"></select></label>
       <label>Label <input id="mkLabel" type="text" maxlength="80" /></label>
       <label>Time (s) <input id="mkTime" type="number" step="0.01" min="0" /></label>
       <div class="row">
@@ -447,6 +448,7 @@
       <div id="timelineToolbar">
         <button id="btnAddAudioTrack">+ Audio track</button>
         <button id="btnAddMotionTrack">+ Motion track</button>
+        <button id="btnAddMarker" title="Add a labelled marker at the playhead on a track (also: M with the mouse over a track)">⚑ Marker</button>
         <span class="spacer"></span>
         <label>Zoom <input id="zoomRange" type="range" min="10" max="400" value="80" /></label>
         <label>Row height <input id="vZoomRange" type="range" min="0.4" max="1" step="0.05" value="1" /></label>

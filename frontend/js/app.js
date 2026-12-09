@@ -1711,6 +1711,7 @@
       el('audioFileInput').click();
     });
     el('btnAddMotionTrack').addEventListener('click', addMotionTrack);
+    el('btnAddMarker').addEventListener('click', () => { closeAllModals(); Timeline.openAddMarkerDialog(); });
     el('audioFileInput').addEventListener('change', async (e) => {
       const file = e.target.files[0];
       e.target.value = '';

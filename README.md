@@ -37,8 +37,10 @@ editing/monitoring.
   (default for new points)/linear/step interpolation; recorded
   automation is stored as linear.
 - **Markers** — labelled time flags on any track (audio or motion):
-  add one with the track dialog's **＋ Marker at playhead**, **M** with
-  the mouse over a track, or a double-click on an audio lane. Click a
+  add one with the toolbar's **⚑ Marker** button (pick the track, label
+  and time — the easy way on an iPad), the track dialog's **＋ Marker at
+  playhead**, **M** with the mouse over a track, or a double-click on an
+  audio lane. Click a
   marker to jump there, drag it (mouse or touch) to move it, other GUIs
   following live; double-click / double-tap it to rename, set an exact
   time or delete it.
