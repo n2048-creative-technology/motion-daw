@@ -61,8 +61,20 @@ if [ "$(loginctl show-user "$USER" -p Linger --value 2>/dev/null)" != "yes" ]; t
   echo "  sudo loginctl enable-linger $USER"
   echo
 fi
-echo "The serial port's group (uucp/dialout) applies to the service once"
-echo "your login session includes it (log out and back in after usermod)."
+# The service gets its groups from systemd's per-user manager, which keeps
+# the ones it started with (and, with lingering, survives logouts). After a
+# usermod for the serial group, only a reboot gives the service that group.
+for g in uucp dialout; do
+  if getent group "$g" | cut -d: -f4 | tr ',' '\n' | grep -qx "$USER"; then
+    mgr="$(systemctl --user show -p MainPID --value servo-web-daw 2>/dev/null || true)"
+    gid="$(getent group "$g" | cut -d: -f3)"
+    if [ -n "$mgr" ] && ! grep -E '^Groups:' "/proc/$mgr/status" 2>/dev/null | tr ' \t' '\n\n' | grep -qx "$gid"; then
+      echo "NOTE: you're in the '$g' group, but your user services don't have it yet,"
+      echo "so the server can't open the ESP32's serial port. Reboot once to fix that."
+      echo
+    fi
+  fi
+done
 echo
 echo "Logs:     journalctl --user -u servo-web-daw -f"
 echo "Restart:  systemctl --user restart servo-web-daw"

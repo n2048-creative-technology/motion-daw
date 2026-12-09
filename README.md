@@ -252,8 +252,10 @@ sudo loginctl enable-linger $USER   # once: start at boot, before anyone logs in
 
 It restarts by itself if it crashes. Logs: `journalctl --user -u
 servo-web-daw -f`; restart: `systemctl --user restart servo-web-daw`. The
-serial port's group (`uucp`/`dialout`) applies once your login session
-includes it (log out and back in after `usermod`).
+serial port's group (`uucp`/`dialout`) only reaches the service after a
+**reboot** following the `usermod` (systemd's user manager keeps the groups
+it started with, and with lingering it survives logouts); the installer
+warns when that's still pending.
 
 **On a dedicated machine (system service, e.g. a Raspberry Pi behind the
 artwork):**

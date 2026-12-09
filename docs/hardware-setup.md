@@ -157,7 +157,9 @@ README's "Running as a boot service": `bash
 deploy/install-user-service.sh` on a desktop or laptop, the system unit
 on a dedicated machine. Hardware points:
 
-- The service's user must be in the serial group (see above).
+- The service's user must be in the serial group (see above). For the
+  user service, **reboot** after the `usermod`: systemd's user manager
+  keeps the groups it started with and, with lingering, outlives logouts.
 - Two server processes can't share the Master: run either the boot
   service or `npm start`, not both. (The installer refuses while
   something already listens on port 7890.)
