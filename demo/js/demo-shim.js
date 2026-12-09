@@ -217,10 +217,70 @@
         return jsonResponse(doc[field]);
       }
 
+      // ---- Markers on audio and motion tracks (same shape as the server) ----
+      const markerMatch = path.match(/^\/api\/projects\/[^/]+\/(audio|motion)-tracks\/([^/]+)\/markers(?:\/([^/]+))?$/);
+      if (markerMatch) {
+        const [, kind, trackId, markerId] = markerMatch;
+        const track = (kind === 'audio' ? doc.audioTracks : doc.motionTracks).find((t) => t.id === trackId);
+        if (!track) return jsonResponse({ error: 'track not found' }, 404);
+        if (!Array.isArray(track.markers)) track.markers = [];
+        const fields = (partial) => {
+          const out = {};
+          if (body && (body.time !== undefined || !partial)) {
+            const t = Number(body.time);
+            if (!Number.isFinite(t) || t < 0) throw new Error('marker time must be a number of seconds ≥ 0');
+            out.time = t;
+          }
+          if (body && (body.label !== undefined || !partial)) out.label = String(body.label || '').slice(0, 80);
+          return out;
+        };
+        if (!markerId && method === 'POST') {
+          const marker = { id: 'demo_mk_' + Math.random().toString(36).slice(2), ...fields(false) };
+          track.markers.push(marker);
+          return jsonResponse(marker);
+        }
+        const marker = track.markers.find((m) => m.id === markerId);
+        if (markerId && method === 'PATCH') {
+          if (!marker) return jsonResponse({ error: 'marker not found' }, 404);
+          Object.assign(marker, fields(true));
+          return jsonResponse(marker);
+        }
+        if (markerId && method === 'DELETE') {
+          track.markers = track.markers.filter((m) => m.id !== markerId);
+          return jsonResponse({ ok: true });
+        }
+      }
+
+      // Moving a clip to another audio track.
+      const clipMoveMatch = path.match(/^\/api\/projects\/[^/]+\/audio-tracks\/([^/]+)\/clips\/([^/]+)\/move$/);
+      if (clipMoveMatch && method === 'POST') {
+        const src = findAudioTrack(doc, clipMoveMatch[1]);
+        const clip = src.clips.find((c) => c.id === clipMoveMatch[2]);
+        if (!clip) return jsonResponse({ error: 'clip not found' }, 404);
+        const dest = findAudioTrack(doc, body.trackId);
+        src.clips = src.clips.filter((c) => c !== clip);
+        dest.clips.push(clip);
+        return jsonResponse(clip);
+      }
+
+      // ---- Audio output: a static page has only "This browser" ----
+      if (path === '/api/audio/output-devices') return jsonResponse([]);
+      if (path.match(/^\/api\/projects\/[^/]+\/audio-output$/) && method === 'PUT') {
+        if (body && body.deviceId) return jsonResponse({ error: 'Server audio outputs need the real server — the demo plays in this browser.' }, 400);
+        doc.audioOutput = null;
+        return jsonResponse({ audioOutput: null, audioTracks: doc.audioTracks });
+      }
+      const outChMatch = path.match(/^\/api\/projects\/[^/]+\/audio-tracks\/([^/]+)\/output-channel$/);
+      if (outChMatch && method === 'PUT') {
+        const track = findAudioTrack(doc, outChMatch[1]);
+        track.outputChannel = body && body.channel != null ? Number(body.channel) : null;
+        return jsonResponse(track);
+      }
+
       // ---- Things that genuinely need a server: politely stubbed ----
       if (path.match(/^\/api\/serial\//)) {
         if (path.endsWith('/ports')) return jsonResponse([]);
-        if (path.endsWith('/status')) return jsonResponse({ connected: false, path: null, nodes: [] });
+        if (path.endsWith('/status')) return jsonResponse({ connected: false, path: null, masterAnswering: null, nodes: [] });
         return jsonResponse({ ok: false, error: 'No real hardware in this static demo.' }, 400);
       }
       if (path.match(/^\/api\/midi\/learn\//)) {
@@ -278,6 +338,8 @@
     return [...before, ...fresh, ...after].sort((a, b) => a.t - b.t);
   }
 
+  const DEMO_CLIENT_ID = 'demo-tab';
+
   class FakeWebSocket {
     constructor() {
       this._listeners = { open: [], close: [], message: [] };
@@ -290,7 +352,12 @@
       // wires its 'open'/'message' listeners right after constructing,
       // synchronously -- firing truly synchronously here would run
       // before those listeners exist).
-      Promise.resolve().then(() => this._emit('open'));
+      // Then greet like the server does: the app waits (up to 2 s) for this
+      // hello before loading a project.
+      Promise.resolve().then(() => {
+        this._emit('open');
+        this._send({ type: 'hello', clientId: DEMO_CLIENT_ID, transport: this._publicTransportState(), playbackService: { running: false }, faders: [], hwNodes: { connected: false, path: null, masterAnswering: null, nodes: [] } });
+      });
     }
     addEventListener(type, fn) { (this._listeners[type] = this._listeners[type] || []).push(fn); }
     _emit(type, detail) { (this._listeners[type] || []).forEach((fn) => fn(detail)); }
@@ -302,7 +369,7 @@
     _doc() { return DEMO_PROJECT; }
     _publicTransportState() {
       const t = this._transport;
-      return { projectId: t.projectId, state: t.state, position: t.position, recordingTracks: [...t.activeRecorders.keys()], punchIn: t.punchIn, punchOut: t.punchOut, preroll: t.preroll };
+      return { projectId: t.projectId, clockOwner: DEMO_CLIENT_ID, state: t.state, position: t.position, recordingTracks: [...t.activeRecorders.keys()], punchIn: t.punchIn, punchOut: t.punchOut, preroll: t.preroll };
     }
     _bindingKey(b) { return b ? `${b.device}||${b.channel}||${b.controller}` : ''; }
     _finalizeRecorders() {

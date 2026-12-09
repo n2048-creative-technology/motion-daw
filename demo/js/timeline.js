@@ -80,6 +80,8 @@ const Timeline = (() => {
   let onChange = null; // callback(trackType, trackId) when user edits something -> app.js persists + syncs
   let onSeek = null; // callback(timeSec) when user clicks ruler/marker to seek
   let onPunchChange = null; // callback({punchIn, punchOut}|null) when user drag-selects a segment on the ruler
+  let onPreview = null; // callback(kind, trackId, data) while a point/clip drag is in progress (live view for other GUIs)
+  function notifyPreview(kind, trackId, data) { if (onPreview) onPreview(kind, trackId, data); }
   // "Maintain a consistent experience on page reload" — fired (debounced
   // by app.js, not here — this module just reports every raw change)
   // whenever zoom (either axis) or scroll position changes, so app.js
@@ -321,8 +323,41 @@ const Timeline = (() => {
   const rulerCanvas = () => document.getElementById('rulerCanvas');
   const realScrollEl = () => container().parentElement; // #timelineScroll
 
-  function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb, viewStateChangeCb }) {
+  // Live visual feedback for a clip move without a full render(): move just
+  // this clip's drag-handle div and redraw its track's lane canvas. Used by
+  // the local clip drag and by a remote GUI's live drag preview.
+  function redrawClipPosition(track, clip) {
+    const handle = container().querySelector(`.clip-drag-handle[data-clip-id="${clip.id}"]`);
+    if (handle) handle.style.left = timeToX(clip.startTime) + 'px';
+    const canvas = getAudioCanvas(track.id);
+    if (canvas) {
+      const ctx2d = canvas.getContext('2d');
+      ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+      for (const c of track.clips || []) {
+        const b = AudioEngine.getClipBuffer(c.id);
+        const d = b ? b.duration : 0;
+        if (c._peaks) Waveform.draw(ctx2d, c._peaks, timeToX(c.startTime), Math.max(4, timeToX(d)), canvas.height, track.color);
+      }
+    }
+  }
+  function previewClipMove(trackId, clipId, startTime) {
+    const track = project && (project.audioTracks || []).find((t) => t.id === trackId);
+    const clip = track && (track.clips || []).find((c) => c.id === clipId);
+    if (!clip) return;
+    clip.startTime = startTime;
+    redrawClipPosition(track, clip);
+  }
+  function previewMotionPoints(trackId, points) {
+    const track = project && (project.motionTracks || []).find((t) => t.id === trackId);
+    if (!track) return;
+    track.curve.points = points;
+    const canvas = getMotionCanvas(trackId);
+    if (canvas) drawMotionCurve(canvas, track);
+  }
+
+  function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb, viewStateChangeCb, previewCb }) {
     onChange = changeCb;
+    onPreview = previewCb || null;
     onSeek = seekCb;
     onPunchChange = punchChangeCb || null;
     onSelectionChange = selectionChangeCb || null;
@@ -598,22 +633,8 @@ const Timeline = (() => {
       const clip = track && (track.clips || []).find((c) => c.id === clipDrag.clipId);
       if (!clip) return;
       clip.startTime = newStart;
-      // Live visual feedback without a full render(): move just this
-      // clip's drag-handle div and redraw its track's lane canvas —
-      // matches the "cheap live feedback, persist on release" pattern
-      // motion-point dragging already uses elsewhere in this file.
-      const handle = container().querySelector(`.clip-drag-handle[data-clip-id="${clip.id}"]`);
-      if (handle) handle.style.left = timeToX(newStart) + 'px';
-      const canvas = getAudioCanvas(track.id);
-      if (canvas) {
-        const ctx2d = canvas.getContext('2d');
-        ctx2d.clearRect(0, 0, canvas.width, canvas.height);
-        for (const c of track.clips || []) {
-          const b = AudioEngine.getClipBuffer(c.id);
-          const d = b ? b.duration : 0;
-          if (c._peaks) Waveform.draw(ctx2d, c._peaks, timeToX(c.startTime), Math.max(4, timeToX(d)), canvas.height, track.color);
-        }
-      }
+      redrawClipPosition(track, clip);
+      notifyPreview('clip', track.id, { clipId: clip.id, startTime: newStart });
     }
     function clipDragRelease() {
       if (!clipDrag) return;
@@ -773,7 +794,7 @@ const Timeline = (() => {
         const canvas = marqueeDrag.pendingAddCanvas;
         const t = Math.max(0, xToTime(marqueeDrag.pendingAddX));
         const v = yToValue(marqueeDrag.pendingAddY, track, canvas.height);
-        const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'linear' };
+        const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'ease' };
         track.curve.points.push(point);
         track.curve.points.sort((a, b) => a.t - b.t);
         drawMotionCurve(canvas, track);
@@ -840,7 +861,7 @@ const Timeline = (() => {
           const canvas = marqueeDrag.pendingAddCanvas;
           const t = Math.max(0, xToTime(marqueeDrag.pendingAddX));
           const v = yToValue(marqueeDrag.pendingAddY, track, canvas.height);
-          const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'linear' };
+          const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'ease' };
           track.curve.points.push(point);
           track.curve.points.sort((a, b) => a.t - b.t);
           drawMotionCurve(canvas, track);
@@ -1233,6 +1254,7 @@ const Timeline = (() => {
     const row = document.createElement('div');
     row.className = 'track-row audio-track';
     row.dataset.trackId = track.id;
+    trackPointer(row, 'audio', track.id);
 
     const collapsed = isCollapsed(track.id);
     const headH = audioLaneHeight(collapsed);
@@ -1356,11 +1378,9 @@ const Timeline = (() => {
     }
 
     lane.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.marker-flag')) return; // that's "edit this marker"
       const rect = lane.getBoundingClientRect();
-      const t = xToTime(e.clientX - rect.left);
-      const label = prompt('Marker label (optional):', '');
-      if (label === null) return;
-      onChange('audio-marker-add', track.id, { time: t, label });
+      addMarker('audio', track.id, xToTime(e.clientX - rect.left));
     });
 
     row.appendChild(head);
@@ -1373,6 +1393,7 @@ const Timeline = (() => {
     const row = document.createElement('div');
     row.className = 'track-row motion-track';
     row.dataset.trackId = track.id;
+    trackPointer(row, 'motion', track.id);
 
     const collapsed = isCollapsed(track.id);
     const headH = motionLaneHeight(collapsed);
@@ -1527,7 +1548,7 @@ const Timeline = (() => {
         const next = pts[i + 1];
         const nx = timeToX(next.t);
         const ny = valueToY(next.v, track, h);
-        const interp = pts[i].interp || track.curve.defaultInterp || 'linear';
+        const interp = pts[i].interp || track.curve.defaultInterp || 'ease';
         if (interp === 'step') {
           ctx.lineTo(nx, y);
           ctx.lineTo(nx, ny);
@@ -1663,6 +1684,7 @@ const Timeline = (() => {
       dragState.point.v = yToValue(y, track, canvas.height);
       track.curve.points.sort((a, b) => a.t - b.t);
       drawMotionCurve(canvas, track);
+      notifyPreview('points', track.id, track.curve.points);
     });
 
     window.addEventListener('mouseup', (e) => {
@@ -1757,6 +1779,7 @@ const Timeline = (() => {
       dragState.point.v = yToValue(y, track, canvas.height);
       track.curve.points.sort((a, b) => a.t - b.t);
       drawMotionCurve(canvas, track);
+      notifyPreview('points', track.id, track.curve.points);
     }, { passive: false });
 
     canvas.addEventListener('touchend', (e) => {
@@ -1809,7 +1832,7 @@ const Timeline = (() => {
     window.openModal('pointEditor');
     document.getElementById('peTime').value = point.t.toFixed(3);
     document.getElementById('peValue').value = point.v.toFixed(2);
-    document.getElementById('peInterp').value = point.interp || 'linear';
+    document.getElementById('peInterp').value = point.interp || 'ease';
 
     document.getElementById('peApply').onclick = () => {
       point.t = Number(document.getElementById('peTime').value);
@@ -1868,6 +1891,10 @@ const Timeline = (() => {
     const colorInput = document.getElementById('teColor');
     nameInput.value = track.name;
     colorInput.value = track.color;
+    document.getElementById('teAddMarker').onclick = () => {
+      window.closeAllModals();
+      addMarker(kind, track.id, playheadSec);
+    };
 
     // "The settings and buttons of the automation tracks are still on
     // the track. I want them moved to the modal that opens when
@@ -1878,6 +1905,36 @@ const Timeline = (() => {
     // creation time) since a different track's values need to replace
     // whatever the previously-opened track left behind — same "always
     // repopulate on open" discipline openClipInfoModal() already uses.
+    const audioExtra = document.getElementById('teAudioExtra');
+    audioExtra.style.display = kind === 'audio' ? '' : 'none';
+    if (kind === 'audio') {
+      // "allow the user to map tracks to real available audio
+      // channels" -- the dropdown's options depend on the PROJECT's
+      // selected audioOutput device (set in the Service modal), not
+      // anything local to this track, so it's rebuilt from the
+      // module's own `project` (kept current by setProject(), same
+      // object this whole module already reads everywhere else) fresh
+      // on every open rather than cached.
+      const chSelect = document.getElementById('teOutputChannel');
+      chSelect.innerHTML = project.audioOutput
+        ? '<option value="">– (unmapped, won\'t play on the server output) –</option>'
+        : '<option value="">– audio plays in the browser (mono mix); choose a server output under 🔊 to map channels –</option>';
+      if (project.audioOutput) {
+        for (let ch = 1; ch <= project.audioOutput.channelCount; ch++) {
+          const opt = document.createElement('option');
+          opt.value = String(ch);
+          opt.textContent = `Channel ${ch}`;
+          chSelect.appendChild(opt);
+        }
+      }
+      chSelect.value = project.audioOutput && track.outputChannel ? String(track.outputChannel) : '';
+      chSelect.disabled = !project.audioOutput;
+      chSelect.onchange = (e) => {
+        const channel = e.target.value === '' ? null : Number(e.target.value);
+        track.outputChannel = channel;
+        onChange('audio-output-channel', track.id, { channel });
+      };
+    }
     const motionExtra = document.getElementById('teMotionExtra');
     motionExtra.style.display = kind === 'motion' ? '' : 'none';
     if (kind === 'motion') {
@@ -1890,7 +1947,7 @@ const Timeline = (() => {
       const learnBtn = document.getElementById('teLearn');
       learnBtn.classList.remove('learning');
       learnBtn.textContent = 'Learn MIDI';
-      document.getElementById('teHwNode').value = track.hardwareTarget ? String(track.hardwareTarget.nodeId) : '';
+      renderHwNodeOptions(track, true);
       document.getElementById('teHwAxis').value = (track.hardwareTarget && track.hardwareTarget.axis) || 'x';
 
       // Every motion-only control applies its change IMMEDIATELY (not
@@ -1919,11 +1976,23 @@ const Timeline = (() => {
         e.target.textContent = 'Move a control…';
       };
       const updateHwTarget = () => {
-        const nodeVal = document.getElementById('teHwNode').value;
+        let nodeVal = document.getElementById('teHwNode').value;
         const axis = document.getElementById('teHwAxis').value;
+        if (nodeVal === 'other') {
+          // planning without the hardware connected, or a Node not powered yet
+          const answer = prompt('Node id (1–250), as set in the Node\'s own Settings → Network:', '');
+          const id = Number(answer);
+          if (answer === null || !Number.isInteger(id) || id < 1 || id > 250) {
+            if (answer !== null) alert('Node ids are whole numbers from 1 to 250.');
+            renderHwNodeOptions(track, true); // back to the current link
+            return;
+          }
+          nodeVal = String(id);
+        }
         const hardwareTarget = nodeVal === '' ? null : { nodeId: Number(nodeVal), axis };
         track.hardwareTarget = hardwareTarget;
         onChange('motion', track.id, { hardwareTarget });
+        renderHwNodeOptions(track, true);
       };
       document.getElementById('teHwNode').onchange = updateHwTarget;
       document.getElementById('teHwAxis').onchange = updateHwTarget;
@@ -1963,6 +2032,61 @@ const Timeline = (() => {
   // every call (see renderMotionTrack() above), so there's nothing
   // left in this modal that depends on `muted` except the binding
   // text below (Learn MIDI binding, unrelated to Enabled).
+  // ---- Hardware nodes reported by the ESP32 Master ----
+  // The Master answers {"cmd":"list"} with the Nodes it has heard a
+  // heartbeat from (id, actual x/y/relay, age_ms); the server polls it
+  // every 2 s and pushes {connected, nodes:[{id,x,y,relay,ageMs,online}]}.
+  let hwNodes = { connected: false, nodes: [] };
+  function setHardwareNodes(state) {
+    hwNodes = { connected: !!(state && state.connected), nodes: (state && state.nodes) || [] };
+    if (currentEditingTrackKind !== 'motion' || document.getElementById('trackEditModal').style.display === 'none') return;
+    const track = (project.motionTracks || []).find((t) => t.id === currentEditingTrackId);
+    if (track) renderHwNodeOptions(track, false);
+  }
+  function formatAge(ms) {
+    if (ms === null || ms === undefined) return '?';
+    const s = Math.round(ms / 1000);
+    return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+  }
+  // force: rebuild even if the dropdown has focus (it's open/being used on
+  // a live refresh we leave it alone so the list doesn't change under you).
+  function renderHwNodeOptions(track, force) {
+    const sel = document.getElementById('teHwNode');
+    const status = document.getElementById('teHwNodesStatus');
+    const cur = track.hardwareTarget ? track.hardwareTarget.nodeId : null;
+    const usedBy = new Map(); // nodeId -> ['Fader 2 (x)', ...] — other tracks on that node
+    for (const t of project.motionTracks || []) {
+      if (t.id === track.id || !t.hardwareTarget) continue;
+      const list = usedBy.get(t.hardwareTarget.nodeId) || [];
+      list.push(`${t.name} (${t.hardwareTarget.axis})`);
+      usedBy.set(t.hardwareTarget.nodeId, list);
+    }
+    const deg = (v) => (typeof v === 'number' ? `${Math.round(v)}°` : '–');
+    const used = (id) => (usedBy.has(id) ? ` · used by ${usedBy.get(id).join(', ')}` : '');
+    let html = '<option value="">– not linked –</option>';
+    for (const n of hwNodes.nodes) {
+      const state = n.online
+        ? `online · x ${deg(n.x)} y ${deg(n.y)}${n.relay ? ' · light on' : ''}`
+        : `offline · last heard ${formatAge(n.ageMs)}`;
+      html += `<option value="${n.id}">Node ${n.id} — ${state}${used(n.id)}</option>`;
+    }
+    if (cur !== null && cur !== 0 && !hwNodes.nodes.some((n) => n.id === cur)) {
+      html += `<option value="${cur}">Node ${cur} — ${hwNodes.connected ? 'not reported by the Master' : 'Master not connected'}${used(cur)}</option>`;
+    }
+    html += `<option value="0">All nodes (broadcast)${used(0)}</option>`;
+    html += '<option value="other">Other node id…</option>';
+    if (force || document.activeElement !== sel) {
+      sel.innerHTML = html;
+      sel.value = cur === null ? '' : String(cur);
+    }
+    const online = hwNodes.nodes.filter((n) => n.online).length;
+    status.textContent = !hwNodes.connected
+      ? 'ESP32 Master not connected (MIDI/HW → Serial), so no nodes are listed. Use "Other node id…" to link one by number.'
+      : hwNodes.nodes.length === 0
+        ? 'The Master reports no nodes yet: are they powered on, on the same WiFi channel and on matching firmware?'
+        : `${online} of ${hwNodes.nodes.length} node${hwNodes.nodes.length === 1 ? '' : 's'} online, as reported by the Master.`;
+  }
+
   function refreshTrackEditModal(trackId) {
     if (currentEditingTrackKind !== 'motion' || currentEditingTrackId !== trackId) return;
     const track = (project.motionTracks || []).find((t) => t.id === trackId);
@@ -2047,19 +2171,176 @@ const Timeline = (() => {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
   }
 
+  // ---- Markers: labelled time flags on any track ----
+  // Click a flag: jump there. Double-click / double-tap: edit (label, time)
+  // or delete. Added with double-click on an audio lane, the track dialog's
+  // "＋ Marker at playhead", or M over a track (app.js).
+  let lastFlagTap = { id: null, at: 0 };
   function renderMarkers(lane, track, totalWidth, kind) {
     (track.markers || []).forEach((m) => {
       const flag = document.createElement('div');
       flag.className = 'marker-flag';
+      flag.dataset.markerId = m.id;
       flag.style.left = timeToX(m.time) + 'px';
-      flag.dataset.label = m.label || '';
-      flag.title = `${m.label || 'marker'} @ ${m.time.toFixed(2)}s (click to jump)`;
+      flag.dataset.label = m.label || '⚑';
+      flag.title = `${m.label || 'marker'} @ ${m.time.toFixed(2)}s — click to jump, drag to move, double-click to edit or delete`;
+      // keep the lane underneath from starting a point add / drag / marquee
+      for (const ev of ['mousedown', 'touchstart', 'dblclick']) flag.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
+      // Drag to move (mouse, pen or touch). Moving less than 4px is a click.
+      let drag = null;
+      flag.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        flag.setPointerCapture(e.pointerId);
+        drag = { startX: e.clientX, startLeft: timeToX(m.time), moved: false, time: m.time };
+      });
+      flag.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.startX;
+        if (!drag.moved && Math.abs(dx) < 4) return;
+        drag.moved = true;
+        drag.time = Math.max(0, xToTime(drag.startLeft + dx));
+        flag.style.left = timeToX(drag.time) + 'px';
+        flag.dataset.label = `${m.label || '⚑'} · ${drag.time.toFixed(2)}s`;
+        flag.classList.add('dragging');
+        notifyPreview('marker', track.id, { markerId: m.id, time: drag.time });
+      });
+      const endDrag = (commit) => {
+        if (!drag) return;
+        const d = drag;
+        drag = null;
+        flag.classList.remove('dragging');
+        if (!d.moved) return;
+        flag.dataset.justDragged = '1'; // swallow the click that follows the release
+        setTimeout(() => { delete flag.dataset.justDragged; }, 0);
+        if (commit) {
+          m.time = d.time; // keep it where it was dropped until the save comes back
+          onChange('marker-update', track.id, { kind, markerId: m.id, time: d.time, label: m.label || '' });
+        } else {
+          flag.style.left = timeToX(m.time) + 'px';
+          flag.dataset.label = m.label || '⚑';
+        }
+      };
+      flag.addEventListener('pointerup', () => endDrag(true));
+      flag.addEventListener('pointercancel', () => endDrag(false));
       flag.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (flag.dataset.justDragged) return;
+        const now = performance.now();
+        // detected by hand: iOS Safari doesn't fire dblclick for taps
+        if (lastFlagTap.id === m.id && now - lastFlagTap.at < 400) {
+          lastFlagTap = { id: null, at: 0 };
+          openMarkerModal(kind, track.id, m.id);
+          return;
+        }
+        lastFlagTap = { id: m.id, at: now };
         if (onSeek) onSeek(m.time);
       });
       lane.appendChild(flag);
     });
+  }
+
+  // Another GUI is dragging a marker: follow it live (the save follows).
+  function previewMarkerMove(trackId, markerId, time) {
+    const flag = container().querySelector(`.track-row[data-track-id="${trackId}"] .marker-flag[data-marker-id="${markerId}"]`);
+    if (flag) flag.style.left = timeToX(time) + 'px';
+  }
+
+  function addMarker(kind, trackId, time) {
+    const label = prompt(`Marker label (optional) — at ${time.toFixed(2)}s:`, '');
+    if (label === null) return;
+    onChange('marker-add', trackId, { kind, time: Math.max(0, time), label });
+  }
+
+  // The track the pointer was last over (or touched), and the time under
+  // it when it's over the lane: M adds a marker there; the ⚑ Marker
+  // dialog preselects that track.
+  let hoveredTrack = null; // { kind, id, clientX, outside }
+  function trackPointer(row, kind, id) {
+    const update = (e) => { hoveredTrack = { kind, id, clientX: e.clientX, outside: false }; };
+    row.addEventListener('mousemove', update);
+    row.addEventListener('mouseenter', update);
+    row.addEventListener('mouseleave', () => { if (hoveredTrack && hoveredTrack.id === id) hoveredTrack = { ...hoveredTrack, outside: true }; });
+    row.addEventListener('pointerdown', update, true);
+  }
+  // M: a marker under the mouse (over a track's lane); with the mouse over
+  // a track's name area, at the playhead on that track. The time is worked
+  // out now, from the lane's current position, so scrolling or zooming
+  // with the mouse held still doesn't use a stale time.
+  function addMarkerAtPointer() {
+    if (!hoveredTrack || hoveredTrack.outside || !project) return false;
+    const list = hoveredTrack.kind === 'audio' ? project.audioTracks : project.motionTracks;
+    if (!(list || []).some((t) => t.id === hoveredTrack.id)) return false;
+    const lane = container().querySelector(`.track-row[data-track-id="${hoveredTrack.id}"] .track-lane`);
+    const r = lane && lane.getBoundingClientRect();
+    const x = hoveredTrack.clientX;
+    const time = r && typeof x === 'number' && x >= r.left && x <= r.right ? Math.max(0, xToTime(x - r.left)) : playheadSec;
+    addMarker(hoveredTrack.kind, hoveredTrack.id, time);
+    return true;
+  }
+
+  // The toolbar's ⚑ Marker button (touch-friendly): pick the track, label
+  // and time (prefilled with the playhead) in the marker dialog.
+  function openAddMarkerDialog() {
+    if (!project) return;
+    const tracks = [
+      ...(project.audioTracks || []).map((t) => ({ kind: 'audio', t })),
+      ...(project.motionTracks || []).map((t) => ({ kind: 'motion', t })),
+    ];
+    if (!tracks.length) { alert('Add a track first.'); return; }
+    const sel = document.getElementById('mkTrack');
+    sel.innerHTML = tracks.map(({ kind, t }) => `<option value="${kind}:${t.id}">${kind === 'audio' ? '🔊' : '〰'} ${escapeHtmlLocal(t.name)}</option>`).join('');
+    const remembered = hoveredTrack && tracks.some(({ kind, t }) => kind === hoveredTrack.kind && t.id === hoveredTrack.id);
+    sel.value = remembered ? `${hoveredTrack.kind}:${hoveredTrack.id}` : `${tracks.find((x) => x.kind === 'motion') ? 'motion' : 'audio'}:${(tracks.find((x) => x.kind === 'motion') || tracks[0]).t.id}`;
+    document.getElementById('mkTrackRow').style.display = '';
+    document.getElementById('mkTitle').textContent = 'Add marker';
+    const label = document.getElementById('mkLabel');
+    const time = document.getElementById('mkTime');
+    label.value = '';
+    time.value = playheadSec.toFixed(2);
+    document.getElementById('mkDelete').style.display = 'none';
+    document.getElementById('mkApply').textContent = 'Add';
+    window.openModal('markerModal');
+    const add = () => {
+      const t = Number(time.value);
+      if (!Number.isFinite(t) || t < 0) { alert('Time must be a number of seconds, 0 or more.'); return; }
+      const [kind, trackId] = sel.value.split(':');
+      hoveredTrack = { kind, id: trackId, clientX: null, outside: true }; // remembered for the next ⚑ dialog, not for M
+      onChange('marker-add', trackId, { kind, time: t, label: label.value });
+      window.closeAllModals();
+    };
+    document.getElementById('mkApply').onclick = add;
+    label.onkeydown = time.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } };
+    setTimeout(() => label.focus(), 0);
+  }
+
+  function openMarkerModal(kind, trackId, markerId) {
+    const list = kind === 'audio' ? project.audioTracks : project.motionTracks;
+    const track = (list || []).find((t) => t.id === trackId);
+    const marker = track && (track.markers || []).find((m) => m.id === markerId);
+    if (!marker) return;
+    document.getElementById('mkTrackRow').style.display = 'none';
+    document.getElementById('mkDelete').style.display = '';
+    document.getElementById('mkApply').textContent = 'Save';
+    document.getElementById('mkTitle').textContent = `Marker on ${track.name}`;
+    const label = document.getElementById('mkLabel');
+    const time = document.getElementById('mkTime');
+    label.value = marker.label || '';
+    time.value = marker.time.toFixed(2);
+    window.openModal('markerModal');
+    const save = () => {
+      const t = Number(time.value);
+      if (!Number.isFinite(t) || t < 0) { alert('Time must be a number of seconds, 0 or more.'); return; }
+      onChange('marker-update', trackId, { kind, markerId, time: t, label: label.value });
+      window.closeAllModals();
+    };
+    document.getElementById('mkApply').onclick = save;
+    label.onkeydown = time.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } };
+    document.getElementById('mkDelete').onclick = () => {
+      onChange('marker-delete', trackId, { kind, markerId });
+      window.closeAllModals();
+    };
+    setTimeout(() => label.focus(), 0);
   }
 
   function escapeAttr(s) {
@@ -2093,7 +2374,8 @@ const Timeline = (() => {
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
-    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal,
+    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPointer, previewMarkerMove, openAddMarkerDialog,
+    previewClipMove, previewMotionPoints,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };
 })();

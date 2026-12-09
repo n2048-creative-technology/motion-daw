@@ -24,6 +24,8 @@ const AudioEngine = (() => {
   let startedAtCtxTime = 0; // ctx.currentTime when play started
   let startedAtPosition = 0; // transport position (s) at that moment
   let playing = false;
+  let startedAtWallMs = 0; // performance.now() at play, for the fallback clock below
+  let wallClock = false; // this play() started with a suspended AudioContext
   // "On the browser audio will always be mixed to mono, so the
   // checkbox is unnecessary" -- what used to be an OPTIONAL per-
   // browser toggle (monoMix / setMonoMix(), with a #monoMixToggle
@@ -38,6 +40,12 @@ const AudioEngine = (() => {
   // monoMergeGain (see ensureMonoMixGraph() below) instead of
   // branching on a flag.
   let monoMergeGain = null; // lazily created the first time it's needed
+  // Per-device "Browser audio" toggle (app.js, persisted in localStorage):
+  // muting here silences only THIS browser's playback; the transport,
+  // playhead and host audio are unaffected. Useful when the host machine
+  // plays the audio (Host audio) and this browser runs on the same machine,
+  // or on an iPad that shouldn't make sound.
+  let muted = false;
 
   function ensureCtx() {
     if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -59,6 +67,7 @@ const AudioEngine = (() => {
     monoMergeGain.channelCount = 1;
     monoMergeGain.channelCountMode = 'explicit';
     monoMergeGain.channelInterpretation = 'speakers';
+    monoMergeGain.gain.value = muted ? 0 : 1;
     monoMergeGain.connect(ctx.destination);
     return monoMergeGain;
   }
@@ -112,9 +121,22 @@ const AudioEngine = (() => {
     return max;
   }
 
+  // A browser only lets audio start after a user gesture. A GUI that starts
+  // playing because ANOTHER GUI pressed Play (e.g. an iPad nobody has tapped
+  // yet) has a suspended AudioContext whose clock doesn't move, so the
+  // playhead falls back to the wall clock until the context runs.
+  function ctxRunning() { return !!ctx && ctx.state === 'running'; }
   function currentPosition() {
     if (!playing) return startedAtPosition;
+    if (wallClock) return startedAtPosition + Math.max(0, performance.now() - startedAtWallMs) / 1000;
     return startedAtPosition + (ctx.currentTime - startedAtCtxTime);
+  }
+  // Called on every user gesture: resume audio, and if we're playing on the
+  // wall clock, restart the sources at the current position on the audio clock.
+  function unlock() {
+    ensureCtx();
+    if (ctx.state === 'running') return;
+    ctx.resume().then(() => { if (playing && wallClock) gotoPosition(currentPosition()); }).catch(() => {});
   }
 
   function stopSources() {
@@ -126,10 +148,14 @@ const AudioEngine = (() => {
 
   function play(fromPosition) {
     ensureCtx();
-    if (ctx.state === 'suspended') ctx.resume();
     stopSources();
     startedAtPosition = fromPosition;
     startedAtCtxTime = ctx.currentTime + 0.05; // small lookahead for scheduling accuracy
+    wallClock = !ctxRunning();
+    startedAtWallMs = performance.now() + 50; // same lookahead as the audio clock, so all GUIs line up
+    // Suspended context: run on the wall clock, and switch to the audio clock
+    // (restarting the sources in place) as soon as the browser allows audio.
+    if (wallClock) ctx.resume().then(() => { if (playing && wallClock) gotoPosition(currentPosition()); }).catch(() => {});
     const outputNode = ensureMonoMixGraph();
     for (const [clipId, { buf, startTime }] of clips.entries()) {
       const src = ctx.createBufferSource();
@@ -184,9 +210,16 @@ const AudioEngine = (() => {
     if (wasPlaying) play(pos);
   }
 
+  function setMuted(m) {
+    muted = !!m;
+    if (monoMergeGain) monoMergeGain.gain.value = muted ? 0 : 1;
+  }
+
   return {
+    setMuted, unlock,
     ensureCtx, loadClip, setClipStartTime, unloadClip, unloadTrack, getClipBuffer, longestDuration,
     currentPosition, play, pause, stop, gotoPosition,
     get isPlaying() { return playing; },
+    get isMuted() { return muted; },
   };
 })();

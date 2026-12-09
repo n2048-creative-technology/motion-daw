@@ -341,19 +341,34 @@ button.danger:hover { background: #712828; }
 .clip-drag-handle:hover { background: rgba(255,255,255,0.06); outline: 1px dashed rgba(255,255,255,0.25); }
 .clip-drag-handle:active { cursor: grabbing; background: rgba(255,255,255,0.1); }
 
+/* 12px-wide invisible hit area around the 2px line, so a marker can be
+   clicked/tapped (and double-clicked to edit) without hitting the lane. */
 .marker-flag {
   position: absolute;
   top: 0;
-  width: 2px;
+  width: 12px;
+  margin-left: -6px;
   height: 100%;
+  cursor: ew-resize;
+  z-index: 2;
+  touch-action: none; /* a horizontal drag moves the marker instead of scrolling */
+}
+.marker-flag.dragging::after { background: #fff; }
+.marker-flag.dragging::before { background: #fff; }
+.marker-flag::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  width: 2px;
   background: #ffd24e;
-  cursor: pointer;
 }
 .marker-flag::before {
   content: attr(data-label);
   position: absolute;
   top: 0;
-  left: 2px;
+  left: 7px;
   background: #ffd24e;
   color: #000;
   font-size: 10px;

@@ -159,6 +159,9 @@
       <select id="serialPortSelect"></select>
       <button id="btnSerialRefresh">⟳</button>
       <button id="btnSerialConnect">Connect</button>
+      <!-- why Connect failed (e.g. no permission on the port), or that the
+           connected board isn't answering like a Master -->
+      <div id="serialMessage" style="display:none;flex-basis:100%;font-size:12px;line-height:1.4;color:var(--danger, #e66);white-space:normal"></div>
 
       <button id="btnMidiRequest">Enable Web MIDI</button>
       <button id="btnMidiRescan">⟳ devices</button>
@@ -183,6 +186,24 @@
       <button id="btnPlaybackServiceStart">▶ Run on device (loop)</button>
       <button id="btnPlaybackServiceStop" disabled>Stop</button>
     </div>
+    <!-- "The server side should identify the available audio output
+         hardware, and allow the user to map tracks to real available
+         audio channels, so the service can run the project with all
+         the correct mappings for the motors, as well as the audio."
+         This is the PROJECT-WIDE half of that: which real ALSA
+         hardware device (server/audio-devices.js) this project's
+         audio plays out of. Per-track CHANNEL mapping on that device
+         lives in each audio track's own edit modal (#teOutputChannel
+         above) — it needs a device selected here first to know how
+         many channels are even available to map to. -->
+    <div class="audio-output-panel" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+      <label style="font-size:12px;color:var(--text-dim)">Audio output — where the project's sound plays
+        <select id="audioOutputDeviceSelect" style="width:100%;margin-top:4px">
+          <option value="">This browser — mono mix</option>
+        </select>
+      </label>
+      <div id="audioOutputStatus" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
+    </div>
   </div>
 
   <!-- Track name/color editor — a floating modal (same pattern as
@@ -196,11 +217,51 @@
        proper Apply/Cancel, consistent with the rest of the app's touch-
        friendly editing (the point editor popover already works this
        way, just anchored near the point rather than centered). -->
+  <!-- Marker editor: opened by double-clicking / double-tapping a marker flag. -->
+  <div id="markerModal" class="modal-dialog" style="display:none">
+    <div class="modal-dialog-header"><strong id="mkTitle">Marker</strong><button class="modal-close" data-close-modal>✕</button></div>
+    <div class="track-edit-controls">
+      <label id="mkTrackRow">Track <select id="mkTrack" style="width:100%"></select></label>
+      <label>Label <input id="mkLabel" type="text" maxlength="80" /></label>
+      <label>Time (s) <input id="mkTime" type="number" step="0.01" min="0" /></label>
+      <div class="row">
+        <button id="mkDelete" style="color:#e15555">🗑 Delete marker</button>
+        <span class="spacer" style="flex:1"></span>
+        <button data-close-modal>Cancel</button>
+        <button id="mkApply">Save</button>
+      </div>
+    </div>
+  </div>
+
   <div id="trackEditModal" class="modal-dialog" style="display:none">
     <div class="modal-dialog-header"><strong>Edit track</strong><button class="modal-close" data-close-modal>✕</button></div>
     <div class="track-edit-controls">
       <label>Name <input id="teName" type="text" /></label>
       <label>Color <input id="teColor" type="color" /></label>
+      <div class="row" style="align-items:center;gap:8px">
+        <button id="teAddMarker" title="Add a labelled marker on this track at the playhead (shortcut: M adds one under the mouse)">＋ Marker at playhead</button>
+        <span style="font-size:11px;color:var(--text-dim)">Double-click a marker to rename, move or delete it.</span>
+      </div>
+      <!-- AUDIO-TRACK-ONLY: which real hardware channel (on the
+           project's selected audio output device, set in the Service
+           modal below) this track's audio plays out of. "the server
+           side should ... allow the user to map tracks to real
+           available audio channels, so the service can run the
+           project with all the correct mappings for the motors, as
+           well as the audio." Hidden for motion tracks — see
+           openTrackEditModal()'s kind==='audio' check. -->
+      <div id="teAudioExtra" style="display:none">
+        <label>Output channel
+          <select id="teOutputChannel" style="width:100%">
+            <option value="">– (unmapped, won't play on the installation) –</option>
+          </select>
+        </label>
+        <div style="font-size:11px;color:var(--text-dim)">
+          Select an audio output device for the whole project in the
+          Service panel (toolbar) first — channels populate once one's
+          chosen.
+        </div>
+      </div>
       <!-- "The settings and buttons of the automation tracks are still
            on the track. I want them moved to the modal that opens when
            clicking on the track name. Everything except name and the
@@ -237,11 +298,9 @@
         </div>
         <div class="row">
           <label style="flex:1">Hardware node
-            <select id="teHwNode" style="width:100%" title="Node id (hardware target)">
-              <option value="">–</option>
-              <option value="0">0</option><option value="1">1</option><option value="2">2</option>
-              <option value="3">3</option><option value="4">4</option><option value="5">5</option>
-              <option value="6">6</option><option value="7">7</option><option value="8">8</option>
+            <!-- filled from the nodes the connected Master reports (timeline.js renderHwNodeOptions) -->
+            <select id="teHwNode" style="width:100%" title="The Node this track drives, as reported by the connected ESP32 Master">
+              <option value="">– not linked –</option>
             </select>
           </label>
           <label style="flex:1">Axis
@@ -252,6 +311,7 @@
             </select>
           </label>
         </div>
+        <div id="teHwNodesStatus" style="font-size:11px;color:var(--text-dim);margin-top:-4px"></div>
         <div class="row">
           <button id="teDeleteTrack" style="color:#e15555">🗑 Delete track</button>
         </div>
@@ -340,6 +400,13 @@
         <span id="punchStatus" class="status-pill offline" title="Current punch-in/out recording window (off = full-pass record)">Punch: off</span>
       </span>
 
+      <!-- Where the project's sound plays — a project setting, shared by every
+           GUI, the same list as Service → Audio output. "This browser" (the
+           default): every open GUI plays a mono mix of all tracks itself, the
+           server stays silent — for using the GUI from a remote device.
+           A server output: the host plays each track on its assigned channel
+           (server/transport-audio.js) and the browsers stay silent. -->
+      <label class="audio-mode" title="Where the sound plays. This browser: each open GUI plays a mono mix of all tracks (use this from a remote device). A server output: the server's sound card plays each track on its assigned channel; browsers stay silent. Same setting as Service → Audio output.">🔊 <select id="audioModeSelect" style="max-width:230px"><option value="">This browser — mono mix</option></select> <span id="hostAudioStatus" class="status-text"></span></label>
       <span class="spacer"></span>
       <button id="btnShortcuts" title="Keyboard shortcuts reference">⌨ Shortcuts</button>
       <label><input type="checkbox" id="mixerToggle" checked /> Mixer</label>
@@ -371,6 +438,7 @@
         <tr><td style="padding:2px 10px 2px 0"><kbd>Space</kbd></td><td>Play / Stop toggle</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>Enter</kbd></td><td>Stop &amp; return to start</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>R</kbd></td><td>Toggle Record-arm</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>M</kbd></td><td>Add a marker under the mouse (over a track's name: at the playhead)</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>Home</kbd></td><td>Go to start</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>End</kbd></td><td>Go to end</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>←</kbd> / <kbd>→</kbd></td><td>Jog playhead 0.5s (keeps playing if currently playing)</td></tr>
@@ -402,6 +470,7 @@
       <div id="timelineToolbar">
         <button id="btnAddAudioTrack">+ Audio track</button>
         <button id="btnAddMotionTrack">+ Motion track</button>
+        <button id="btnAddMarker" title="Add a labelled marker at the playhead on a track (also: M adds one under the mouse)">⚑ Marker</button>
         <span class="spacer"></span>
         <label>Zoom <input id="zoomRange" type="range" min="10" max="400" value="80" /></label>
         <label>Row height <input id="vZoomRange" type="range" min="0.4" max="1" step="0.05" value="1" /></label>

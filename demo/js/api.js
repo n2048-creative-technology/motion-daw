@@ -1,7 +1,26 @@
 // REST API client for the Servo Web DAW backend.
 const Api = {
+  // Real-time sync: every request carries this GUI's WS client id (so the
+  // server can tag the project_changed broadcast it triggers), and app.js
+  // holds back remote project updates while a change of ours is in flight.
+  clientId: null,
+  inflight: 0,
+  onIdle: null,
   async _json(url, opts) {
-    const res = await fetch(url, opts);
+    opts = { ...(opts || {}) };
+    opts.headers = { ...(opts.headers || {}) };
+    if (this.clientId) opts.headers['X-Client-Id'] = this.clientId;
+    const mutating = opts.method && opts.method !== 'GET';
+    if (mutating) this.inflight += 1;
+    let res;
+    try {
+      res = await fetch(url, opts);
+    } finally {
+      if (mutating) {
+        this.inflight -= 1;
+        if (this.inflight === 0 && this.onIdle) setTimeout(() => this.onIdle(), 0);
+      }
+    }
     const text = await res.text();
     let data;
     try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { raw: text }; }
@@ -107,9 +126,6 @@ const Api = {
   reorderTracks(projectId, field, order) {
     return this._json(`/api/projects/${projectId}/${field}/order`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order }) });
   },
-  addAudioMarker(projectId, trackId, time, label) {
-    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
-  },
 
   addMotionTrack(projectId, body) {
     return this._json(`/api/projects/${projectId}/motion-tracks`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
@@ -120,8 +136,16 @@ const Api = {
   deleteMotionTrack(projectId, trackId) {
     return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}`, { method: 'DELETE' });
   },
-  addMotionMarker(projectId, trackId, time, label) {
-    return this._json(`/api/projects/${projectId}/motion-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
+
+  // kind: 'audio' | 'motion'
+  addMarker(projectId, kind, trackId, time, label) {
+    return this._json(`/api/projects/${projectId}/${kind}-tracks/${trackId}/markers`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ time, label }) });
+  },
+  updateMarker(projectId, kind, trackId, markerId, patch) {
+    return this._json(`/api/projects/${projectId}/${kind}-tracks/${trackId}/markers/${markerId}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+  },
+  deleteMarker(projectId, kind, trackId, markerId) {
+    return this._json(`/api/projects/${projectId}/${kind}-tracks/${trackId}/markers/${markerId}`, { method: 'DELETE' });
   },
 
   addPoint(projectId, trackId, point) {
@@ -150,4 +174,19 @@ const Api = {
   startPlaybackService(projectId) { return this._json('/api/playback-service/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId }) }); },
   stopPlaybackService() { return this._json('/api/playback-service/stop', { method: 'POST' }); },
   playbackServiceStatus() { return this._json('/api/playback-service/status'); },
+
+  // "The server side should identify the available audio output
+  // hardware, and allow the user to map tracks to real available audio
+  // channels, so the service can run the project with all the correct
+  // mappings for the motors, as well as the audio." See server/
+  // audio-devices.js (real ALSA hardware enumeration) + server/
+  // audio-player.js (the actual multichannel mix + playback, driven by
+  // the headless playback-service).
+  listAudioOutputDevices() { return this._json('/api/audio/output-devices'); },
+  setProjectAudioOutput(projectId, deviceId) {
+    return this._json(`/api/projects/${projectId}/audio-output`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId }) });
+  },
+  setAudioTrackChannel(projectId, trackId, channel) {
+    return this._json(`/api/projects/${projectId}/audio-tracks/${trackId}/output-channel`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ channel }) });
+  },
 };

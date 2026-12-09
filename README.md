@@ -105,14 +105,15 @@ editing/monitoring.
 
 ## Screenshots
 
-**Main timeline** — audio waveforms, motion automation curves, mixer:
+**Main timeline** — audio waveforms, motion automation curves,
+markers, the 🔊 sound-output choice, connected ESP32 Master, mixer:
 
-<img src="images/timeline-overview.png" alt="Servo Web DAW main timeline: audio waveforms, motion automation curves, and mixer panel" width="800">
+<img src="images/timeline-overview.png" alt="Servo Web DAW main timeline: audio waveforms, motion automation curves with markers, the audio output dropdown set to This browser, and the mixer panel" width="800">
 
-**Editing a motion track** — name/color/range, Learn MIDI, hardware
-node/axis assignment:
+**Editing a motion track** — name/color/range, markers, Learn MIDI, and
+the hardware node list as the Master reports it:
 
-<img src="images/edit-track-modal.png" alt="Edit track modal: name, color, min/max range, Learn MIDI button, hardware node/axis dropdowns" width="700">
+<img src="images/edit-track-modal.png" alt="Edit track modal: name, color, Marker at playhead, min/max range, Learn MIDI, hardware node dropdown showing Node 1 online with its position and which tracks use it, axis" width="700">
 
 **Project loading** — animated dial + a real decode-progress bar:
 
@@ -137,19 +138,24 @@ sample project instead of a real backend. The real frontend code is
 unmodified and has no idea it isn't talking to a server.
 
 **Genuinely works, not mocked**: timeline browsing, playback in sync
-with the motion curves, live MIDI-fader recording (arm + record +
+with the motion curves (in the browser — "This browser — mono mix" is
+the only sound output), live MIDI-fader recording (arm + record +
 play, via a real controller or the on-screen fader), punch-in/out,
-dragging/editing/deleting automation points, duplicating/moving audio
-clips, every modal.
+dragging/editing/deleting automation points, markers (add, drag,
+rename, delete), duplicating/moving audio clips, every modal.
 
 **Stubbed, because it needs real hardware/infra**: uploading new audio
-files, serial/hardware output, the headless playback service, and
-multi-tab sync (each tab gets its own isolated in-memory project).
-Nothing fails silently — unhandled calls log a console warning.
+files, server audio outputs, serial/hardware output (so the node list
+is empty), the headless playback service, and multi-tab sync (each tab
+gets its own isolated in-memory project). Nothing fails silently —
+unhandled calls log a console warning.
 
 **Nothing is saved** — all edits live only in that tab's memory and
 reset on reload. Run `bash demo/build-demo.sh` after changing anything
-under `frontend/` to resync the demo (idempotent).
+under `frontend/` to resync the demo (idempotent), and give a new
+`/api` route a counterpart in `demo/js/demo-shim.js` — then open the
+demo with the browser console showing: a `[demo-shim] unhandled API
+call` warning means a route is missing.
 
 ## Running it
 
