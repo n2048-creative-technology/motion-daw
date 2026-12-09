@@ -40,10 +40,13 @@ function arg(name, def) {
   return i >= 0 && args[i + 1] ? args[i + 1] : def;
 }
 if (args.includes('--help') || args.includes('-h')) {
-  console.log('usage: node tools/virtual-esp32.js [--port 7880] [--nodes 1,2,...] [--server http://localhost:7890]');
+  console.log('usage: node tools/virtual-esp32.js [--port 7880] [--nodes 1,2,...] [--offline 4,...] [--server http://localhost:7890]');
   process.exit(0);
 }
 const HTTP_PORT = Number(arg('port', 7880));
+// --offline 4,7: listed by the Master but not heard from lately (large age_ms),
+// like a Node that was powered off after it joined.
+const OFFLINE_IDS = arg('offline', '').split(',').filter(Boolean).map(Number);
 const NODE_IDS = arg('nodes', '1,2,3,4,5,6,7,8').split(',').map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 250);
 const DAW_SERVER = arg('server', 'http://localhost:7890');
 const MONITOR_END = `${VIRTUAL_PORT_PATH}-monitor`;
@@ -121,7 +124,19 @@ function onLine(line) {
 
   if (msg && msg.cmd === 'list') {
     lastListAt = now;
-    reply({ type: 'nodes', nodes: NODE_IDS.map((id) => ({ id, name: `virtual-${id}`, online: true })) });
+    // Same shape as the real Master's reply (servo-motion-controller
+    // docs/serial-protocol.md): the Node's actual x/y/relay plus age_ms
+    // since its last heartbeat (~1 s apart).
+    reply({ type: 'nodes', nodes: NODE_IDS.map((id) => {
+      const n = nodes.get(id);
+      return {
+        id,
+        x: n && n.x !== null ? n.x : 90,
+        y: n && n.y !== null ? n.y : 90,
+        relay: !!(n && n.relay),
+        age_ms: OFFLINE_IDS.includes(id) ? 600000 + Math.round(Math.random() * 1000) : Math.round(Math.random() * 1000),
+      };
+    }) });
     return; // polled every 2s by the server: not shown in the line log
   }
   if (msg && typeof msg.node === 'number' && !msg.cmd) {

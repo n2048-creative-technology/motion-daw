@@ -1981,7 +1981,7 @@
       if (transportState.recordingTracks.length === 0) return;
       for (const trackId of transportState.recordingTracks) renderRecActivity(trackId);
     }, 150);
-    Ws.on('nodes', () => { /* could surface node table in UI; out of scope for this pass */ });
+    Ws.on('nodes', (msg) => Timeline.setHardwareNodes(msg));
     // Another connected client (or this one, via its own POST response —
     // harmless no-op double-reload in that case) reverted the project to
     // its snapshot; reload so this client's view matches the new live state.
@@ -2014,6 +2014,7 @@
   function onHello(msg) {
     myClientId = msg.clientId || null;
     lastFaderCcs = msg.faders || [];
+    if (msg.hwNodes) Timeline.setHardwareNodes(msg.hwNodes);
     Api.clientId = myClientId;
     ownTransportPending = 0;
     helloCount += 1;

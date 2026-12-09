@@ -1943,7 +1943,7 @@ const Timeline = (() => {
       const learnBtn = document.getElementById('teLearn');
       learnBtn.classList.remove('learning');
       learnBtn.textContent = 'Learn MIDI';
-      document.getElementById('teHwNode').value = track.hardwareTarget ? String(track.hardwareTarget.nodeId) : '';
+      renderHwNodeOptions(track, true);
       document.getElementById('teHwAxis').value = (track.hardwareTarget && track.hardwareTarget.axis) || 'x';
 
       // Every motion-only control applies its change IMMEDIATELY (not
@@ -1972,11 +1972,23 @@ const Timeline = (() => {
         e.target.textContent = 'Move a control…';
       };
       const updateHwTarget = () => {
-        const nodeVal = document.getElementById('teHwNode').value;
+        let nodeVal = document.getElementById('teHwNode').value;
         const axis = document.getElementById('teHwAxis').value;
+        if (nodeVal === 'other') {
+          // planning without the hardware connected, or a Node not powered yet
+          const answer = prompt('Node id (1–250), as set in the Node\'s own Settings → Network:', '');
+          const id = Number(answer);
+          if (answer === null || !Number.isInteger(id) || id < 1 || id > 250) {
+            if (answer !== null) alert('Node ids are whole numbers from 1 to 250.');
+            renderHwNodeOptions(track, true); // back to the current link
+            return;
+          }
+          nodeVal = String(id);
+        }
         const hardwareTarget = nodeVal === '' ? null : { nodeId: Number(nodeVal), axis };
         track.hardwareTarget = hardwareTarget;
         onChange('motion', track.id, { hardwareTarget });
+        renderHwNodeOptions(track, true);
       };
       document.getElementById('teHwNode').onchange = updateHwTarget;
       document.getElementById('teHwAxis').onchange = updateHwTarget;
@@ -2016,6 +2028,61 @@ const Timeline = (() => {
   // every call (see renderMotionTrack() above), so there's nothing
   // left in this modal that depends on `muted` except the binding
   // text below (Learn MIDI binding, unrelated to Enabled).
+  // ---- Hardware nodes reported by the ESP32 Master ----
+  // The Master answers {"cmd":"list"} with the Nodes it has heard a
+  // heartbeat from (id, actual x/y/relay, age_ms); the server polls it
+  // every 2 s and pushes {connected, nodes:[{id,x,y,relay,ageMs,online}]}.
+  let hwNodes = { connected: false, nodes: [] };
+  function setHardwareNodes(state) {
+    hwNodes = { connected: !!(state && state.connected), nodes: (state && state.nodes) || [] };
+    if (currentEditingTrackKind !== 'motion' || document.getElementById('trackEditModal').style.display === 'none') return;
+    const track = (project.motionTracks || []).find((t) => t.id === currentEditingTrackId);
+    if (track) renderHwNodeOptions(track, false);
+  }
+  function formatAge(ms) {
+    if (ms === null || ms === undefined) return '?';
+    const s = Math.round(ms / 1000);
+    return s < 90 ? `${s}s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+  }
+  // force: rebuild even if the dropdown has focus (it's open/being used on
+  // a live refresh we leave it alone so the list doesn't change under you).
+  function renderHwNodeOptions(track, force) {
+    const sel = document.getElementById('teHwNode');
+    const status = document.getElementById('teHwNodesStatus');
+    const cur = track.hardwareTarget ? track.hardwareTarget.nodeId : null;
+    const usedBy = new Map(); // nodeId -> ['Fader 2 (x)', ...] — other tracks on that node
+    for (const t of project.motionTracks || []) {
+      if (t.id === track.id || !t.hardwareTarget) continue;
+      const list = usedBy.get(t.hardwareTarget.nodeId) || [];
+      list.push(`${t.name} (${t.hardwareTarget.axis})`);
+      usedBy.set(t.hardwareTarget.nodeId, list);
+    }
+    const deg = (v) => (typeof v === 'number' ? `${Math.round(v)}°` : '–');
+    const used = (id) => (usedBy.has(id) ? ` · used by ${usedBy.get(id).join(', ')}` : '');
+    let html = '<option value="">– not linked –</option>';
+    for (const n of hwNodes.nodes) {
+      const state = n.online
+        ? `online · x ${deg(n.x)} y ${deg(n.y)}${n.relay ? ' · light on' : ''}`
+        : `offline · last heard ${formatAge(n.ageMs)}`;
+      html += `<option value="${n.id}">Node ${n.id} — ${state}${used(n.id)}</option>`;
+    }
+    if (cur !== null && cur !== 0 && !hwNodes.nodes.some((n) => n.id === cur)) {
+      html += `<option value="${cur}">Node ${cur} — ${hwNodes.connected ? 'not reported by the Master' : 'Master not connected'}${used(cur)}</option>`;
+    }
+    html += `<option value="0">All nodes (broadcast)${used(0)}</option>`;
+    html += '<option value="other">Other node id…</option>';
+    if (force || document.activeElement !== sel) {
+      sel.innerHTML = html;
+      sel.value = cur === null ? '' : String(cur);
+    }
+    const online = hwNodes.nodes.filter((n) => n.online).length;
+    status.textContent = !hwNodes.connected
+      ? 'ESP32 Master not connected (MIDI/HW → Serial), so no nodes are listed. Use "Other node id…" to link one by number.'
+      : hwNodes.nodes.length === 0
+        ? 'The Master reports no nodes yet: are they powered on, on the same WiFi channel and on matching firmware?'
+        : `${online} of ${hwNodes.nodes.length} node${hwNodes.nodes.length === 1 ? '' : 's'} online, as reported by the Master.`;
+  }
+
   function refreshTrackEditModal(trackId) {
     if (currentEditingTrackKind !== 'motion' || currentEditingTrackId !== trackId) return;
     const track = (project.motionTracks || []).find((t) => t.id === trackId);
@@ -2146,7 +2213,7 @@ const Timeline = (() => {
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
-    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal,
+    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes,
     previewClipMove, previewMotionPoints,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };

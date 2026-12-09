@@ -256,11 +256,9 @@
         </div>
         <div class="row">
           <label style="flex:1">Hardware node
-            <select id="teHwNode" style="width:100%" title="Node id (hardware target)">
-              <option value="">–</option>
-              <option value="0">0</option><option value="1">1</option><option value="2">2</option>
-              <option value="3">3</option><option value="4">4</option><option value="5">5</option>
-              <option value="6">6</option><option value="7">7</option><option value="8">8</option>
+            <!-- filled from the nodes the connected Master reports (timeline.js renderHwNodeOptions) -->
+            <select id="teHwNode" style="width:100%" title="The Node this track drives, as reported by the connected ESP32 Master">
+              <option value="">– not linked –</option>
             </select>
           </label>
           <label style="flex:1">Axis
@@ -271,6 +269,7 @@
             </select>
           </label>
         </div>
+        <div id="teHwNodesStatus" style="font-size:11px;color:var(--text-dim);margin-top:-4px"></div>
         <div class="row">
           <button id="teDeleteTrack" style="color:#e15555">🗑 Delete track</button>
         </div>

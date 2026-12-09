@@ -43,7 +43,12 @@ editing/monitoring.
   touch/mouse fader, no hardware required.
 - **Punch-in/out recording** with adjustable pre-roll.
 - **Hardware output** — motion tracks assigned to a node/axis on the
-  real ESP32 rig, driven live over serial during playback.
+  real ESP32 rig, driven live over serial during playback. The track
+  dialog's **Hardware node** list shows the Nodes the connected Master
+  reports (`{"cmd":"list"}`, polled every 2 s): online/offline, actual
+  x/y and light state, and which other tracks already use each one.
+  Also "All nodes (broadcast)" and "Other node id…" for linking a Node
+  that isn't connected yet.
 - **Multichannel hardware audio output** — the server enumerates real
   ALSA audio interfaces (channel counts probed live) and each audio
   track maps to one real output channel on the selected device; the
@@ -178,7 +183,9 @@ Connect**. The monitor page (also reachable from an iPad at
 the serial lines that actually arrived, with 15 s history, moves/s, the
 raw line log, and checks for the usual reasons nothing arrives (not
 connected, no project open, transport stopped, tracks with no hardware
-target or muted). Options: `--nodes 1,2,3`, `--port`, `--server`.
+target or muted). It answers the node list like the real Master
+(`{id, x, y, relay, age_ms}`). Options: `--nodes 1,2,3`, `--offline 3`
+(listed but not heard from lately), `--port`, `--server`.
 
 What gets sent: while playing, every motion track with a hardware target
 (node + axis, set in the track's edit dialog) at 20 moves/s per node;

@@ -551,7 +551,15 @@ app.put('/api/projects/:id/motion-tracks/:trackId/curve', (req, res) => {
 // Serial (hardware) REST API
 // ---------------------------------------------------------------------------
 const serialLink = new SerialLink();
-const nodeTable = new Map(); // nodeId -> {x,y,relay,age_ms,lastSeen}
+// The Master's table of Nodes it has heard a heartbeat from, refreshed by
+// polling {"cmd":"list"} every 2 s. Each reply is the Master's whole table,
+// so it replaces ours. The Master never expires entries; a Node is shown
+// online if its last heartbeat (~1 s apart) is under NODE_ONLINE_MS old.
+const NODE_ONLINE_MS = 5000;
+const nodeTable = new Map(); // nodeId -> {id,x,y,relay,ageMs,online}
+function publicNodes() {
+  return { connected: serialLink.isOpen, nodes: [...nodeTable.values()].sort((a, b) => a.id - b.id) };
+}
 
 // ---------------------------------------------------------------------------
 // Playback service: headless loop-playback of ONE chosen project's motion
@@ -695,7 +703,7 @@ app.post('/api/serial/disconnect', async (req, res) => {
 });
 
 app.get('/api/serial/status', (req, res) => {
-  res.json({ connected: serialLink.isOpen, path: serialLink.path, nodes: [...nodeTable.values()] });
+  res.json({ connected: serialLink.isOpen, path: serialLink.path, nodes: publicNodes().nodes });
 });
 
 app.post('/api/serial/move', (req, res) => {
@@ -718,15 +726,34 @@ app.post('/api/serial/list', (req, res) => {
 
 serialLink.on('line', (parsed) => {
   if (parsed.kind === 'nodes') {
-    for (const n of parsed.nodes) nodeTable.set(n.id, { ...n, lastSeen: Date.now() });
-    broadcast({ type: 'nodes', nodes: parsed.nodes });
+    nodeTable.clear();
+    for (const n of parsed.nodes) {
+      if (!Number.isInteger(n.id)) continue;
+      const ageMs = typeof n.age_ms === 'number' ? n.age_ms : null;
+      nodeTable.set(n.id, {
+        id: n.id,
+        x: typeof n.x === 'number' ? n.x : null,
+        y: typeof n.y === 'number' ? n.y : null,
+        relay: typeof n.relay === 'boolean' ? n.relay : null,
+        ageMs,
+        online: ageMs === null ? true : ageMs < NODE_ONLINE_MS,
+      });
+    }
+    broadcast({ type: 'nodes', ...publicNodes() });
   } else {
     broadcast({ type: 'serial_reply', reply: parsed });
   }
 });
 serialLink.on('error', (err) => broadcast({ type: 'serial_error', error: String(err) }));
-serialLink.on('open', (p) => broadcast({ type: 'serial_open', path: p }));
-serialLink.on('close', () => broadcast({ type: 'serial_close' }));
+serialLink.on('open', (p) => {
+  broadcast({ type: 'serial_open', path: p });
+  try { serialLink.list(); } catch (e) { /* the 2 s poll retries */ }
+});
+serialLink.on('close', () => {
+  broadcast({ type: 'serial_close' });
+  nodeTable.clear(); // no Master, no known nodes
+  broadcast({ type: 'nodes', ...publicNodes() });
+});
 
 // periodically poll node list when connected (every 2s) for the UI
 setInterval(() => {
@@ -1160,7 +1187,7 @@ let nextClientId = 1;
 wss.on('connection', (ws) => {
   ws.clientId = `c${nextClientId++}-${uuidv4().slice(0, 8)}`;
   const faders = [...lastKnownMidiValue.entries()].map(([k, value]) => { const [device, channel, controller] = k.split('||'); return { device, channel: Number(channel), controller: Number(controller), value }; });
-  ws.send(JSON.stringify({ type: 'hello', clientId: ws.clientId, transport: publicTransportState(), playbackService: playbackService.status(), faders }));
+  ws.send(JSON.stringify({ type: 'hello', clientId: ws.clientId, transport: publicTransportState(), playbackService: playbackService.status(), faders, hwNodes: publicNodes() }));
   ws.send(JSON.stringify({ type: 'host_audio', ...transportAudio.status() }));
 
   ws.on('message', (raw) => {
