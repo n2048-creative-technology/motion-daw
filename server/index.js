@@ -155,6 +155,9 @@ app.put('/api/projects/:id', (req, res) => {
   const existing = store.loadProject(req.params.id);
   if (!existing) return res.status(404).json({ error: 'not found' });
   const doc = { ...req.body, id: req.params.id, createdAt: existing.createdAt };
+  // Hardware settings are changed through their own routes; a whole-project
+  // save from a GUI holding an older copy must not drop them.
+  for (const k of ['serialPort', 'audioOutput']) if (!(k in req.body) && k in existing) doc[k] = existing[k];
   store.saveProject(doc);
   res.json(doc);
 });
@@ -626,12 +629,25 @@ function transportPositionNow() {
   return transport.position + (performance.now() - transport.playStartedAtMs) / 1000;
 }
 
+// The service's on/off state survives restarts and reboots: Start and Stop
+// save it in <projects>/service.json and the server resumes it at startup.
+const SERVICE_STATE_FILE = path.join(path.dirname(store.DATA_DIR), 'service.json');
+function saveServiceState(st) {
+  try { fs.writeFileSync(SERVICE_STATE_FILE, JSON.stringify({ ...st, at: new Date().toISOString() }, null, 2)); } catch (e) { console.error('could not save service.json:', e.message); }
+}
+function loadServiceState() {
+  try { return JSON.parse(fs.readFileSync(SERVICE_STATE_FILE, 'utf8')); } catch (e) { return null; }
+}
+
 app.post('/api/playback-service/start', async (req, res) => {
   try {
     const doc = store.loadProject(req.body.projectId);
     if (!doc) return res.status(404).json({ error: 'project not found' });
     await transportAudio.stop(); // the service takes over the audio output
     await playbackService.start(req.body.projectId);
+    saveServiceState({ running: true, projectId: req.body.projectId });
+    serialAuto = true;
+    await ensureSerial('service');
     const linked = (doc.motionTracks || []).filter((t) => t.hardwareTarget && t.hardwareTarget.nodeId !== undefined)
       .map((t) => `${t.name}→node ${t.hardwareTarget.nodeId}/${t.hardwareTarget.axis}${t.muted ? ' (disabled)' : ''}`);
     console.log(`[service] looping "${doc.name}"; serial ${serialLink.isOpen ? serialLink.path : 'NOT connected'}; hardware tracks: ${linked.join(', ') || 'none'}`);
@@ -643,6 +659,7 @@ app.post('/api/playback-service/start', async (req, res) => {
 });
 
 app.post('/api/playback-service/stop', async (req, res) => {
+  saveServiceState({ running: false, projectId: playbackService.projectId });
   await playbackService.stop();
   broadcast({ type: 'playback_service', ...playbackService.status() });
   res.json(playbackService.status());
@@ -663,6 +680,10 @@ app.get('/api/playback-service/status', (req, res) => {
 // See server/audio-devices.js (enumeration) + server/audio-player.js
 // (actual multichannel mixing/playback, driven by playback-service.js).
 // ---------------------------------------------------------------------------
+// Read every card's channel count once at startup, while nothing of ours is
+// playing yet, so a card that's busy later still shows its count.
+audioDevices.listOutputDevices().catch(() => {});
+
 app.get('/api/audio/output-devices', async (req, res) => {
   try {
     res.json(await audioDevices.listOutputDevices());
@@ -728,9 +749,82 @@ app.get('/api/serial/ports', async (req, res) => {
   }
 });
 
+// ---- Which Master to use, and staying connected to it ----
+// Connect saves the Master's port in the open project (doc.serialPort), as
+// its stable /dev/serial/by-id name when there is one (ttyACM numbers follow
+// plug-in order), and in <projects>/serial.json as the last one used. The
+// port wanted is, in order: AUTOSTART_SERIAL_PORT; the running service's
+// project's Master; the open project's Master; the last one used. The server
+// connects to it at startup, when a project with a Master is opened or the
+// service starts, and every 3 s while it's missing (unplugged, or the server
+// started first). Disconnect pauses that until the next Connect, project
+// switch or service start.
+const SERIAL_PREF_FILE = path.join(path.dirname(store.DATA_DIR), 'serial.json');
+let serialPref = (() => { try { return JSON.parse(fs.readFileSync(SERIAL_PREF_FILE, 'utf8')); } catch (e) { return null; } })();
+let serialAuto = !serialPref || serialPref.wanted !== false;
+function stableSerialPath(p) {
+  try {
+    const dir = '/dev/serial/by-id';
+    const real = fs.realpathSync(p);
+    const link = fs.readdirSync(dir).find((n) => fs.realpathSync(path.join(dir, n)) === real);
+    if (link) return path.join(dir, link);
+  } catch (e) { /* no by-id links (virtual port, other OS) */ }
+  return p;
+}
+function samePort(a, b) {
+  if (!a || !b) return false;
+  try { return fs.realpathSync(a) === fs.realpathSync(b); } catch (e) { return a === b; }
+}
+function saveSerialPref(pref) {
+  serialPref = pref;
+  try { fs.writeFileSync(SERIAL_PREF_FILE, JSON.stringify(pref, null, 2)); } catch (e) { console.error('could not save serial.json:', e.message); }
+}
+function wantedSerialPort() {
+  if (process.env.AUTOSTART_SERIAL_PORT) return process.env.AUTOSTART_SERIAL_PORT;
+  if (!serialAuto) return null;
+  const fromProject = (id) => { const d = id && store.loadProject(id); return d && d.serialPort; };
+  return (playbackService.isRunning && fromProject(playbackService.projectId))
+    || fromProject(transport.projectId)
+    || (serialPref && serialPref.path) || null;
+}
+let serialConnecting = false;
+let lastReconnectError = null;
+async function ensureSerial(reason) {
+  const wanted = wantedSerialPort();
+  if (!wanted || serialConnecting) return;
+  if (serialLink.isOpen && samePort(serialLink.path, wanted)) return;
+  if (!fs.existsSync(wanted)) {
+    if (lastReconnectError !== 'missing:' + wanted) console.log(`[serial] waiting for ${wanted} (not plugged in?)`);
+    lastReconnectError = 'missing:' + wanted;
+    return;
+  }
+  serialConnecting = true;
+  try {
+    await serialLink.connect(wanted); // closes another open port first
+    lastReconnectError = null;
+    console.log(`[serial] ${reason}: connected to ${wanted}`);
+  } catch (e) {
+    if (lastReconnectError !== e.message) console.error(`[serial] ${reason}: can't open ${wanted}: ${e.message}`);
+    lastReconnectError = e.message;
+  } finally {
+    serialConnecting = false;
+  }
+}
+setInterval(() => { ensureSerial('reconnect'); }, 3000).unref();
+
 app.post('/api/serial/connect', async (req, res) => {
   try {
     await serialLink.connect(req.body.path);
+    const stable = stableSerialPath(req.body.path);
+    serialAuto = true;
+    saveSerialPref({ path: stable, wanted: true });
+    // Part of the project, like its audio output.
+    const doc = req.body.projectId && store.loadProject(req.body.projectId);
+    if (doc && doc.serialPort !== stable) {
+      doc.serialPort = stable;
+      store.saveProject(doc);
+      notifyProjectChanged(doc.id);
+    }
     res.json({ ok: true, path: req.body.path });
   } catch (e) {
     res.status(400).json({ ok: false, error: e.message });
@@ -738,6 +832,8 @@ app.post('/api/serial/connect', async (req, res) => {
 });
 
 app.post('/api/serial/disconnect', async (req, res) => {
+  serialAuto = false;
+  if (serialPref) saveSerialPref({ ...serialPref, wanted: false });
   await serialLink.disconnect();
   res.json({ ok: true });
 });
@@ -1280,6 +1376,7 @@ function handleWsMessage(msg, ws) {
         transportAudio.stop().catch(() => {});
       }
       transport.projectId = msg.projectId;
+      { const d = store.loadProject(msg.projectId); if (d && d.serialPort) { serialAuto = true; ensureSerial('project opened'); } }
       // Seed transport.trackFlags from disk ONLY for tracks not already
       // present in the live Map. Disk is the source of truth for INITIAL
       // state (nothing is "live" yet for a track id we've never seen),
@@ -1699,22 +1796,19 @@ if (httpsServer) {
 // line — someone can still fix it via the GUI without a restart.
 // ---------------------------------------------------------------------------
 async function autostart() {
-  if (process.env.AUTOSTART_SERIAL_PORT) {
+  // The service to resume: AUTOSTART_PROJECT_ID, or the one left running
+  // (service.json). Started before connecting so its project's Master wins.
+  const saved = loadServiceState();
+  const projectId = process.env.AUTOSTART_PROJECT_ID || (saved && saved.running && saved.projectId);
+  if (projectId) {
     try {
-      await serialLink.connect(process.env.AUTOSTART_SERIAL_PORT);
-      console.log(`Autostart: connected to serial port ${process.env.AUTOSTART_SERIAL_PORT}`);
+      await playbackService.start(projectId);
+      console.log(`Autostart: playback service looping project ${projectId}${process.env.AUTOSTART_PROJECT_ID ? '' : ' (it was running when the server stopped)'}`);
     } catch (e) {
-      console.error(`Autostart: failed to connect to serial port ${process.env.AUTOSTART_SERIAL_PORT}: ${e.message}`);
+      console.error(`Autostart: failed to start playback service for project ${projectId}: ${e.message}`);
     }
   }
-  if (process.env.AUTOSTART_PROJECT_ID) {
-    try {
-      await playbackService.start(process.env.AUTOSTART_PROJECT_ID);
-      console.log(`Autostart: playback service looping project ${process.env.AUTOSTART_PROJECT_ID}`);
-    } catch (e) {
-      console.error(`Autostart: failed to start playback service for project ${process.env.AUTOSTART_PROJECT_ID}: ${e.message}`);
-    }
-  }
+  await ensureSerial('startup');
 }
 server.once('listening', () => { autostart().catch((e) => console.error('Autostart failed:', e)); });
 

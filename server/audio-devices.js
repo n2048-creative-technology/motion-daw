@@ -23,7 +23,7 @@
  * underlies both), just not PipeWire's own virtual/software sinks.
  */
 
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const fs = require('fs');
 
 // ---------------------------------------------------------------------------
@@ -52,6 +52,7 @@ const SOUND_SERVER_COMMS = new Set(['pipewire', 'wireplumber', 'pulseaudio', 'ja
  * sound server runs in the same user session as this server). */
 function soundServerCards() {
   const cards = new Map();
+  let unreadable = null; // a sound server whose open files we may not see
   let pids;
   try { pids = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)); } catch (e) { return cards; }
   for (const pid of pids) {
@@ -59,13 +60,25 @@ function soundServerCards() {
     try { comm = fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim(); } catch (e) { continue; }
     if (!SOUND_SERVER_COMMS.has(comm)) continue;
     let fds;
-    try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch (e) { continue; }
+    try { fds = fs.readdirSync(`/proc/${pid}/fd`); } catch (e) { unreadable = unreadable || comm; continue; }
     for (const fd of fds) {
       let target;
-      try { target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch (e) { continue; }
+      try { target = fs.readlinkSync(`/proc/${pid}/fd/${fd}`); } catch (e) { if (e.code === 'EACCES' || e.code === 'EPERM') unreadable = unreadable || comm; continue; }
       const m = target.match(/^\/dev\/snd\/(?:controlC|pcmC)(\d+)/);
       if (m && !cards.has(Number(m[1]))) cards.set(Number(m[1]), comm === 'wireplumber' ? 'pipewire' : comm);
     }
+  }
+  // /proc/<pid>/fd is only readable by a process with the same user AND
+  // group ids: a server started from `newgrp uucp` (serial access) can't see
+  // into PipeWire's. Ask the sound server for its cards instead.
+  if (unreadable) {
+    const name = unreadable === 'wireplumber' || unreadable === 'pipewire-pulse' ? 'pipewire' : unreadable;
+    try {
+      const out = execFileSync('pactl', ['list', 'cards'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] });
+      for (const m of out.matchAll(/^\s*(?:api\.)?alsa\.card = "(\d+)"/gm)) {
+        if (!cards.has(Number(m[1]))) cards.set(Number(m[1]), name);
+      }
+    } catch (e) { /* no pactl, or not reachable: keep what /proc showed */ }
   }
   return cards;
 }
@@ -124,6 +137,20 @@ async function listSoundServerSinks() {
   });
 }
 
+/** The sound server's sink for ALSA device hw:C,D (matched on the sink's
+ * alsa.card / alsa.device properties), or null. Lets a project set to a
+ * raw card keep playing on that same card after the desktop's sound server
+ * has taken it over. */
+function soundServerSinkForHw(deviceId) {
+  const m = /^(?:plug)?hw:(\d+)(?:,(\d+))?/.exec(String(deviceId));
+  if (!m) return null;
+  try {
+    const sinks = JSON.parse(execFileSync('pactl', ['-f', 'json', 'list', 'sinks'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }));
+    const sk = sinks.find((x) => x.properties && x.properties['alsa.card'] === m[1] && (m[2] === undefined || x.properties['alsa.device'] === m[2]));
+    return sk ? sk.name : null;
+  } catch (e) { return null; }
+}
+
 /** Sink name of a `pulse-sink:` device id, else null. */
 function soundServerSinkName(deviceId) {
   const m = /^pulse-sink:(.+)$/.exec(String(deviceId));
@@ -178,6 +205,8 @@ async function probeMaxChannels(card, device) {
  * channel count (null if probing failed/timed out for that device —
  * the device is still listed, just with channels:null so the UI can
  * show "channel count unknown" rather than silently dropping it). */
+const lastKnownChannels = new Map(); // hw id -> channels, from the last successful probe
+
 async function listOutputDevices() {
   const { err, stdout } = await execFileP('aplay', ['-l']);
   if (err) return []; // alsa-utils not installed, or no playback hardware at all
@@ -187,12 +216,20 @@ async function listOutputDevices() {
     const managedBy = managed.get(d.card) || null;
     // Never probe a sound-server-owned device: the probe is an exclusive
     // open and can knock out the server's sink (see SOUND-SERVER COEXISTENCE).
-    const channels = managedBy ? null : await probeMaxChannels(d.card, d.device);
+    const id = `hw:${d.card},${d.device}`;
+    let channels = managedBy ? null : await probeMaxChannels(d.card, d.device);
+    // The probe opens the device, which fails while it's playing — most
+    // often by our own service or transport audio. Keep the last count we
+    // read for it rather than showing the card as unknown.
+    let busy = false;
+    if (channels !== null) lastKnownChannels.set(id, channels);
+    else if (!managedBy && lastKnownChannels.has(id)) { channels = lastKnownChannels.get(id); busy = true; }
     return {
-      id: `hw:${d.card},${d.device}`,
+      id,
       cardName: d.cardName,
       deviceName: d.deviceName,
       channels, // max channel count this device accepts, or null if unknown
+      busy, // true when in use right now and `channels` is the last count read
       managedBy, // e.g. 'pipewire' when a sound server owns this card: not selectable
     };
   }));
@@ -217,4 +254,4 @@ async function listOutputDevices() {
   return devices;
 }
 
-module.exports = { listOutputDevices, parseAplayList, managedBySoundServer, soundServerCards, listSoundServerSinks, soundServerSinkName };
+module.exports = { listOutputDevices, parseAplayList, managedBySoundServer, soundServerCards, listSoundServerSinks, soundServerSinkName, soundServerSinkForHw };

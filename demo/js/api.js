@@ -162,7 +162,7 @@ const Api = {
   },
 
   listSerialPorts() { return this._json('/api/serial/ports'); },
-  serialConnect(path) { return this._json('/api/serial/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) }); },
+  serialConnect(path, projectId) { return this._json('/api/serial/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path, projectId }) }); },
   serialDisconnect() { return this._json('/api/serial/disconnect', { method: 'POST' }); },
   serialStatus() { return this._json('/api/serial/status'); },
 

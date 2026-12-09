@@ -8,3 +8,5 @@ certs/*.crt
 *.log
 .DS_Store
 .scratch-rt/
+projects/serial.json
+projects/service.json

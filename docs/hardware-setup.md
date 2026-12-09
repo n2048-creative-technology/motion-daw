@@ -71,6 +71,12 @@ every board.
    - Ports the server isn't allowed to open are marked
      "no permission (group …)" (see Troubleshooting).
 3. Within a couple of seconds the status pill shows `serial: /dev/ttyACM…`.
+   The board is saved in the open project (as its stable
+   `/dev/serial/by-id/…` name), like the project's audio output. From
+   then on the server connects to it by itself: at startup, when the
+   project is opened or its service starts, and within 3 s of the board
+   being plugged back in. **Disconnect** pauses that until you connect
+   again.
    If you picked a board that isn't a Master (it doesn't answer the node
    list), you get a ⚠ and a message after about 4 s. Disconnect and pick
    the other port.
@@ -143,24 +149,20 @@ position.
 
 ## 4. Unattended installations (boot service)
 
-See the README's "Running as a boot service" for the systemd setup.
-Hardware-specific points:
+The playback service runs inside the server, not in a browser, and its
+on/off state is saved: a server that restarts while the service was
+running resumes it, connecting the project's Master and audio output.
+To survive a reboot the server itself has to start at boot. See the
+README's "Running as a boot service": `bash
+deploy/install-user-service.sh` on a desktop or laptop, the system unit
+on a dedicated machine. Hardware points:
 
-- **Use the stable port name.** `ttyACM0`/`ttyACM1` are numbered in
-  plug-in order and can swap after a reboot when more than one USB serial
-  device is connected. Use the `/dev/serial/by-id/` link for the Master,
-  which contains its serial number:
-
-  ```bash
-  ls -l /dev/serial/by-id/
-  # usb-Espressif_USB_JTAG_serial_debug_unit_AC:27:6E:7E:59:50-if00 -> ../../ttyACM0
-  ```
-
-  and set `AUTOSTART_SERIAL_PORT=/dev/serial/by-id/usb-Espressif_…-if00`.
-- The service's `User=` must be in the serial group (see above).
-- If the Master is unplugged while the server runs, the connection is
-  lost. Reconnect it from 🎛 MIDI/HW, or restart the service. The server
-  does not reconnect on its own.
+- The service's user must be in the serial group (see above).
+- Two server processes can't share the Master: run either the boot
+  service or `npm start`, not both. (The installer refuses while
+  something already listens on port 7890.)
+- `ls -l /dev/serial/by-id/` shows which `ttyACM` each board is right
+  now; the saved by-id name follows the board, whatever number it gets.
 
 ## Testing without boards
 
@@ -186,5 +188,6 @@ not heard from.
 | Node resets during fast or large moves | Servo current spikes brown out the board | Bigger servo supply, bulk capacitor near the servo, servos not powered from the XIAO. |
 | Movement stutters when a phone is connected to a Node's WiFi | Phone traffic competes with ESP-NOW on the Node's single core | Expected, and recovers on its own. Avoid browsing a Node's web UI during a show. |
 | Two heads move together | Two Nodes share a Node ID | Give each a unique ID in Settings → Network. |
-| After a reboot the service talks to the wrong board | `ttyACM` numbers swapped | Use the `/dev/serial/by-id/…` path (section 4). |
+| After a reboot the service talks to the wrong board | `ttyACM` numbers swapped, and `AUTOSTART_SERIAL_PORT` names a `ttyACM` path | Remove the override (the project's saved by-id name follows the board), or set it to the `/dev/serial/by-id/…` path. |
+| The service log says `serial NOT connected` | The Master was never connected for this project, or it's unplugged | Connect once in 🎛 MIDI/HW with the project open; it's saved and reconnected from then on. The log shows `[serial] waiting for …` while it's unplugged. |
 | Light never switches | Track axis isn't `relay`, values never cross the middle of Min–Max, or the relay module is active-low | Check the axis and the curve. Tick **Active low** in the Node's Settings → Relay / Light. |

@@ -1487,6 +1487,11 @@
       return `<option value="${escapeHtml(p.path)}">${escapeHtml(p.path)}${what ? ' (' + escapeHtml(what) + ')' : ''}${noAccess}</option>`;
     }).join('') || '<option value="">(no ports found)</option>';
     if (current && ports.some((p) => p.path === current)) sel.value = current;
+    // Preselect the project's own Master (saved as its /dev/serial/by-id
+    // name, which contains the board's serial number).
+    const saved = project && project.serialPort;
+    const mine = saved && ports.find((p) => p.path === saved || (p.serialNumber && saved.includes(p.serialNumber)));
+    if (mine && !current) sel.value = mine.path;
   }
 
   // ---- Playback service (headless loop-playback for the installation-
@@ -1521,7 +1526,7 @@
           ? `<option value="${d.id}" disabled>${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, in use by ${escapeHtml(d.managedBy)})</option>`
           : d.id.startsWith('pulse-sink:')
             ? `<option value="${escapeHtml(d.id)}">Sound server — ${escapeHtml(d.deviceName)} (${d.channels === null ? '? ch' : d.channels + 'ch'})</option>`
-            : `<option value="${escapeHtml(d.id)}">${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, ${d.channels === null ? '? ch' : d.channels + 'ch'})</option>`).join('');
+            : `<option value="${escapeHtml(d.id)}">${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, ${d.channels === null ? '? ch' : d.channels + 'ch'}${d.busy ? ', in use' : ''})</option>`).join('');
     } catch (e) {
       html = BROWSER_OPTION + '<option value="" disabled>(failed to list server outputs)</option>';
     }
@@ -1634,7 +1639,7 @@
         const path = el('serialPortSelect').value;
         if (!path) { serialError = 'No serial port selected.'; return; }
         btn.textContent = 'Connecting…';
-        await Api.serialConnect(path);
+        await Api.serialConnect(path, project && project.id); // saved with the project
         serialError = '';
       }
     } catch (e) {
@@ -1653,9 +1658,12 @@
     pill.classList.toggle('online', status.connected && !notMaster);
     pill.classList.toggle('offline', !status.connected || notMaster);
     el('btnSerialConnect').textContent = status.connected ? 'Disconnect' : 'Connect';
+    const saved = project && project.serialPort;
     const msg = notMaster
       ? `Connected to ${status.path}, but it doesn't answer the node-list request like a Master does. If you have a Master and a Node plugged in, this is probably the Node: disconnect and pick the other port. (Also check the board is set to Master in its Settings → Network.)`
-      : serialError;
+      : serialError || (!status.connected && saved
+        ? `This project's Master is ${saved.split('/').pop()}. The server connects to it as soon as it's plugged in (Disconnect pauses that until you connect again).`
+        : '');
     const box = el('serialMessage');
     box.textContent = msg;
     box.style.display = msg ? '' : 'none';

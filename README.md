@@ -226,60 +226,56 @@ paused, dragging a bound fader sends its value directly.
 
 ## Running as a boot service (systemd)
 
-For an unattended installation (Raspberry Pi behind the artwork,
-nobody opening a browser after a power cut) the server can run as a
-systemd service that starts on boot and auto-connects hardware +
-starts looping a chosen project — no one needs to open the GUI at all
-after a reboot.
+The server keeps its own state, so no GUI is needed after a restart or a
+power cut:
 
-**1. Find the project id to loop, and the ESP32's serial port:**
+- **The ESP32 Master is part of the project.** Connect (🎛 MIDI/HW) saves
+  the board in the open project, as its stable `/dev/serial/by-id/…` name
+  (`ttyACM` numbers follow plug-in order). Opening that project or starting
+  the service on it connects to it; while it's unplugged the server waits
+  and connects as soon as it appears (checked every 3 s). Disconnect pauses
+  that until you connect again. The project's audio output is saved the
+  same way.
+- **The playback service keeps its state.** Start/Stop (⚙ Service) are
+  saved in `projects/service.json`; a server that starts while the service
+  was running resumes it, Master and audio included.
+
+What's left is starting the server itself at boot.
+
+**On a desktop or laptop (systemd user service, no root):**
 
 ```bash
-curl localhost:7890/api/projects              # find the project's "id"
-ls -l /dev/serial/by-id/                      # the Master's stable port name (ttyACM numbers can swap)
+# stop a server started with npm start first (Ctrl+C), then:
+bash deploy/install-user-service.sh
+sudo loginctl enable-linger $USER   # once: start at boot, before anyone logs in
 ```
 
-**2. Install the unit file** (`deploy/servo-web-daw.service`):
+It restarts by itself if it crashes. Logs: `journalctl --user -u
+servo-web-daw -f`; restart: `systemctl --user restart servo-web-daw`. The
+serial port's group (`uucp`/`dialout`) applies once your login session
+includes it (log out and back in after `usermod`).
+
+**On a dedicated machine (system service, e.g. a Raspberry Pi behind the
+artwork):**
 
 ```bash
 sudo bash deploy/install-service.sh
-sudo nano /etc/systemd/system/servo-web-daw.service
-```
-
-Edit `WorkingDirectory` (this checkout's real path), `User` (the
-account that should run it — not root), and the two `Environment=`
-lines for `AUTOSTART_SERIAL_PORT` and `AUTOSTART_PROJECT_ID` from
-step 1.
-
-**3. Enable and start it:**
-
-```bash
+sudo nano /etc/systemd/system/servo-web-daw.service   # WorkingDirectory, User
 sudo systemctl daemon-reload
 sudo systemctl enable --now servo-web-daw
 ```
 
-`enable` makes it survive a reboot; `--now` also starts it
-immediately so you don't have to reboot to test it.
-
-**4. Verify:**
+`AUTOSTART_PROJECT_ID` and `AUTOSTART_SERIAL_PORT` in the unit are
+optional overrides: they force a project to loop and a port to use on
+every start, whatever was saved. Leave them out to use the saved state.
+A wrong project id or port logs an error and leaves the server working,
+so you can fix it from the GUI.
 
 ```bash
 systemctl status servo-web-daw
-curl localhost:7890/api/playback-service/status   # should show "running": true
-journalctl -u servo-web-daw -f                    # live logs
+curl localhost:7890/api/playback-service/status   # "running": true
+journalctl -u servo-web-daw -f
 ```
-
-**How this works / what's safe:** `AUTOSTART_SERIAL_PORT` and
-`AUTOSTART_PROJECT_ID` are both plain opt-in environment variables
-read once at server startup (see `server/index.js`'s `autostart()`) —
-leaving either unset is identical to every server run before this
-feature existed (nothing auto-connects/auto-plays). A wrong/missing
-project id or serial path logs an error to the journal and leaves the
-server otherwise fully working — it does NOT crash the process, so
-you can always open the GUI and fix the mapping/project without
-needing to touch the systemd unit. `Restart=on-failure` in the unit
-file means a real crash (not a bad-config case, which doesn't crash
-at all) gets retried automatically.
 
 The authoring GUI still works completely normally while this is
 running — opening a browser to `http://<the-pi>:7890` lets you edit
@@ -299,7 +295,9 @@ runs PipeWire/PulseAudio (any desktop session), that would make the
 sound server lose its output for every other app, including the
 browser tab, which then plays silently. So any `hw:` device on a card
 a sound server owns is shown as "in use by pipewire" and can't be
-selected. Pick a **Sound server** output instead: every PipeWire/Pulse
+selected; a project already set to one plays through the sound
+server's output for that same card instead. A card that's busy when
+the list is read shows its last known channel count, marked "in use". Pick a **Sound server** output instead: every PipeWire/Pulse
 sink is listed (e.g. "Built-in Audio Analog Stereo", HDMI or USB
 interfaces with their real channel counts), plus **PipeWire default
 output**, which follows whatever the desktop's default is. A

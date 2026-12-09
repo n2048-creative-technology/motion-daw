@@ -39,7 +39,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const { managedBySoundServer, soundServerSinkName } = require('./audio-devices');
+const { managedBySoundServer, soundServerSinkName, soundServerSinkForHw } = require('./audio-devices');
 
 const RENDER_SAMPLE_RATE = 48000;
 
@@ -248,7 +248,10 @@ class AudioPlayer {
     // only at selection time, because the sound server may have started
     // since (e.g. desktop login after an autostart boot).
     const owner = managedBySoundServer(deviceId);
-    if (owner) {
+    // The card is now the sound server's (desktop session started, or it
+    // always was): play through the server's own output for that card.
+    const viaSink = owner ? soundServerSinkForHw(deviceId) : null;
+    if (owner && !viaSink) {
       throw new Error(`${deviceId} is in use by ${owner}; opening it directly would cut off desktop audio. Select the shared "System sound server" output instead, or stop ${owner}.`);
     }
     await this.stop(); // idempotent; also handles "already playing, restart at a new position" (e.g. seek)
@@ -257,7 +260,7 @@ class AudioPlayer {
     const args = ['-hide_banner', '-loglevel', 'error'];
     if (startAt > 0) args.push('-ss', String(startAt));
     if (this.loop) args.push('-stream_loop', '-1');
-    const sink = soundServerSinkName(deviceId);
+    const sink = viaSink || soundServerSinkName(deviceId);
     if (sink) args.push('-i', this.renderPath, '-f', 'pulse', '-name', 'Servo Web DAW', '-device', sink, 'webdaw');
     else args.push('-i', this.renderPath, '-f', 'alsa', deviceId);
     const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });

@@ -10,26 +10,20 @@ WorkingDirectory=/home/pi/servo-motion-controller/web-daw
 ExecStart=/usr/bin/node server/index.js
 User=pi
 
-# Opt-in autostart — see server/index.js's own comment on these two
-# vars for exactly what each one does and how a bad value fails safe
-# (logs an error, server stays up) rather than crashing the service.
-#
-# AUTOSTART_SERIAL_PORT: the ESP32 Master's serial device path. Find it
-# with `ls /dev/ttyACM*` or `ls /dev/ttyUSB*` while the board is
-# plugged in, or query the running server's own /api/serial/ports.
-#
-# AUTOSTART_PROJECT_ID: the project to loop on boot. Get this from the
-# GUI's project dropdown's URL/selection, or `curl localhost:7890/api/projects`
-# and read the "id" field of the one you want.
 Environment=PORT=7890
 Environment=HTTPS_PORT=7891
-# Prefer the Master's stable /dev/serial/by-id/… link (ls -l /dev/serial/by-id/):
-# /dev/ttyACM0/1 are numbered in plug-in order and can swap after a reboot.
-# User= must be in the serial group (dialout on Raspberry Pi OS/Debian, uucp on Arch).
-Environment=AUTOSTART_SERIAL_PORT=/dev/ttyACM0
-Environment=AUTOSTART_PROJECT_ID=REPLACE_WITH_REAL_PROJECT_ID
+# User= must be in the serial group (dialout on Raspberry Pi OS/Debian,
+# uucp on Arch).
+#
+# Optional overrides, read at startup. Without them the server uses what
+# it saved: the project's ESP32 Master (Connect in the GUI) and whether the
+# playback service was running (projects/service.json). With them, every
+# start forces this port (use the stable /dev/serial/by-id/… name) and
+# loops this project (`curl localhost:7890/api/projects` for the id).
+#Environment=AUTOSTART_SERIAL_PORT=/dev/serial/by-id/usb-Espressif_...-if00
+#Environment=AUTOSTART_PROJECT_ID=REPLACE_WITH_REAL_PROJECT_ID
 
-Restart=on-failure
+Restart=always
 RestartSec=5
 # Give ffmpeg/aplay time to release the ALSA device on a restart (see
 # server/audio-player.js's stop()) rather than racing a near-instant
