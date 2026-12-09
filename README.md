@@ -175,6 +175,10 @@ Without them, audio-output-device listing returns empty and the
 headless service simply runs motion-only, same as before this feature
 existed — no hard failure.
 
+**ESP32 boards:** setting up the Master and Nodes for this app, linking
+tracks to them, and troubleshooting are covered in
+[docs/hardware-setup.md](docs/hardware-setup.md).
+
 **Connecting the ESP32 Master:** plug it in over USB, then 🎛 MIDI/HW →
 ⟳ → pick its port → Connect. The server's user needs permission to open
 serial ports: on Arch-based systems they belong to the `uucp` group, on
@@ -226,7 +230,7 @@ after a reboot.
 
 ```bash
 curl localhost:7890/api/projects              # find the project's "id"
-curl localhost:7890/api/serial/ports          # find the ESP32's "path" (e.g. /dev/ttyACM0)
+ls -l /dev/serial/by-id/                      # the Master's stable port name (ttyACM numbers can swap)
 ```
 
 **2. Install the unit file** (`deploy/servo-web-daw.service`):

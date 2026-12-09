@@ -23,6 +23,9 @@ User=pi
 # and read the "id" field of the one you want.
 Environment=PORT=7890
 Environment=HTTPS_PORT=7891
+# Prefer the Master's stable /dev/serial/by-id/… link (ls -l /dev/serial/by-id/):
+# /dev/ttyACM0/1 are numbered in plug-in order and can swap after a reboot.
+# User= must be in the serial group (dialout on Raspberry Pi OS/Debian, uucp on Arch).
 Environment=AUTOSTART_SERIAL_PORT=/dev/ttyACM0
 Environment=AUTOSTART_PROJECT_ID=REPLACE_WITH_REAL_PROJECT_ID
 
