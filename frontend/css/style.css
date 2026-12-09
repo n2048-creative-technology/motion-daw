@@ -349,9 +349,12 @@ button.danger:hover { background: #712828; }
   width: 12px;
   margin-left: -6px;
   height: 100%;
-  cursor: pointer;
+  cursor: ew-resize;
   z-index: 2;
+  touch-action: none; /* a horizontal drag moves the marker instead of scrolling */
 }
+.marker-flag.dragging::after { background: #fff; }
+.marker-flag.dragging::before { background: #fff; }
 .marker-flag::after {
   content: '';
   position: absolute;

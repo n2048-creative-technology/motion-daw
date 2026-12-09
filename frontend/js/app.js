@@ -1832,6 +1832,7 @@
     Ws.on('edit_preview', (msg) => {
       if (!project || msg.projectId !== project.id) return;
       if (msg.kind === 'points') Timeline.previewMotionPoints(msg.trackId, msg.points);
+      else if (msg.kind === 'marker') Timeline.previewMarkerMove(msg.trackId, msg.markerId, msg.time);
       else if (msg.kind === 'clip') {
         Timeline.previewClipMove(msg.trackId, msg.clipId, msg.startTime);
         AudioEngine.setClipStartTime(msg.clipId, msg.startTime);
@@ -2156,7 +2157,9 @@
     if (!project) return;
     const payload = kind === 'points'
       ? { type: 'edit_preview', projectId: project.id, kind, trackId, points: data.map((p) => ({ id: p.id, t: p.t, v: p.v, interp: p.interp })) }
-      : { type: 'edit_preview', projectId: project.id, kind, trackId, clipId: data.clipId, startTime: data.startTime };
+      : kind === 'marker'
+        ? { type: 'edit_preview', projectId: project.id, kind, trackId, markerId: data.markerId, time: data.time }
+        : { type: 'edit_preview', projectId: project.id, kind, trackId, clipId: data.clipId, startTime: data.startTime };
     const key = `${kind}:${trackId}`;
     const st = previewState.get(key) || { last: 0, timer: null, payload: null };
     previewState.set(key, st);

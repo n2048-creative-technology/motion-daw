@@ -39,8 +39,9 @@ editing/monitoring.
 - **Markers** — labelled time flags on any track (audio or motion):
   add one with the track dialog's **＋ Marker at playhead**, **M** with
   the mouse over a track, or a double-click on an audio lane. Click a
-  marker to jump there; double-click / double-tap it to rename, move
-  (exact time) or delete it.
+  marker to jump there, drag it (mouse or touch) to move it, other GUIs
+  following live; double-click / double-tap it to rename, set an exact
+  time or delete it.
 - **Live MIDI-fader recording** — bind a controller to a track
   (Learn MIDI), arm + record: moving the fader during playback writes
   new automation in real time, tape-style (only the span actually

@@ -2183,11 +2183,49 @@ const Timeline = (() => {
       flag.dataset.markerId = m.id;
       flag.style.left = timeToX(m.time) + 'px';
       flag.dataset.label = m.label || '⚑';
-      flag.title = `${m.label || 'marker'} @ ${m.time.toFixed(2)}s — click to jump, double-click to edit or delete`;
+      flag.title = `${m.label || 'marker'} @ ${m.time.toFixed(2)}s — click to jump, drag to move, double-click to edit or delete`;
       // keep the lane underneath from starting a point add / drag / marquee
       for (const ev of ['mousedown', 'touchstart', 'dblclick']) flag.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
+      // Drag to move (mouse, pen or touch). Moving less than 4px is a click.
+      let drag = null;
+      flag.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        flag.setPointerCapture(e.pointerId);
+        drag = { startX: e.clientX, startLeft: timeToX(m.time), moved: false, time: m.time };
+      });
+      flag.addEventListener('pointermove', (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.startX;
+        if (!drag.moved && Math.abs(dx) < 4) return;
+        drag.moved = true;
+        drag.time = Math.max(0, xToTime(drag.startLeft + dx));
+        flag.style.left = timeToX(drag.time) + 'px';
+        flag.dataset.label = `${m.label || '⚑'} · ${drag.time.toFixed(2)}s`;
+        flag.classList.add('dragging');
+        notifyPreview('marker', track.id, { markerId: m.id, time: drag.time });
+      });
+      const endDrag = (commit) => {
+        if (!drag) return;
+        const d = drag;
+        drag = null;
+        flag.classList.remove('dragging');
+        if (!d.moved) return;
+        flag.dataset.justDragged = '1'; // swallow the click that follows the release
+        setTimeout(() => { delete flag.dataset.justDragged; }, 0);
+        if (commit) {
+          m.time = d.time; // keep it where it was dropped until the save comes back
+          onChange('marker-update', track.id, { kind, markerId: m.id, time: d.time, label: m.label || '' });
+        } else {
+          flag.style.left = timeToX(m.time) + 'px';
+          flag.dataset.label = m.label || '⚑';
+        }
+      };
+      flag.addEventListener('pointerup', () => endDrag(true));
+      flag.addEventListener('pointercancel', () => endDrag(false));
       flag.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (flag.dataset.justDragged) return;
         const now = performance.now();
         // detected by hand: iOS Safari doesn't fire dblclick for taps
         if (lastFlagTap.id === m.id && now - lastFlagTap.at < 400) {
@@ -2200,6 +2238,12 @@ const Timeline = (() => {
       });
       lane.appendChild(flag);
     });
+  }
+
+  // Another GUI is dragging a marker: follow it live (the save follows).
+  function previewMarkerMove(trackId, markerId, time) {
+    const flag = container().querySelector(`.track-row[data-track-id="${trackId}"] .marker-flag[data-marker-id="${markerId}"]`);
+    if (flag) flag.style.left = timeToX(time) + 'px';
   }
 
   function addMarker(kind, trackId, time) {
@@ -2275,7 +2319,7 @@ const Timeline = (() => {
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
-    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPlayhead,
+    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPlayhead, previewMarkerMove,
     previewClipMove, previewMotionPoints,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };
