@@ -229,7 +229,11 @@ async function main() {
     await sleep(30);
 
     const result = store.loadProject(doc.id).motionTracks[0].curve.points;
-    const hasBeforeValue = result.some((p) => Math.abs(p.v - scaled(11)) < 0.01);
+    // The pre-roll value is never captured as a sample of its own; it is
+    // only held AT punchIn until the first captured sample (the fader's
+    // position when the punch starts), so there's no jump to a stale value.
+    const hasBeforeValue = result.some((p) => Math.abs(p.v - scaled(11)) < 0.01 && p.t !== 1);
+    assert.ok(result.some((p) => p.t === 1 && Math.abs(p.v - scaled(11)) < 0.01), 'pre-roll fader position held at punchIn');
     const hasAfterValue = result.some((p) => Math.abs(p.v - scaled(22)) < 0.01);
     const hasInsideValue = result.some((p) => Math.abs(p.v - scaled(77)) < 0.01);
     assert.ok(!hasBeforeValue, 'value sent before punchIn must be rejected');

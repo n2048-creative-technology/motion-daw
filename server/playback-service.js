@@ -72,7 +72,7 @@ class PlaybackService {
       position: this.position,
       durationSec: this.durationSec,
       loopCount: this.loopCount,
-      elapsedMs: this.startedAtMs ? Date.now() - this.startedAtMs : 0,
+      elapsedMs: this.startedAtMs ? performance.now() - this.startedAtMs : 0,
       audioPlaying: this.audioPlayer.isPlaying,
       audioError: this.audioError,
     };
@@ -129,8 +129,8 @@ class PlaybackService {
     this.durationSec = PlaybackService.computeDuration(doc, audioDurationSec);
     this.position = 0;
     this.loopCount = 0;
-    this.startedAtMs = Date.now();
-    this.lastTickAtMs = Date.now();
+    this.startedAtMs = performance.now();
+    this.lastTickAtMs = performance.now();
     this.interval = setInterval(() => this._tick(), TICK_MS);
 
     if (doc.audioOutput && !this.audioError) {
@@ -156,7 +156,7 @@ class PlaybackService {
   }
 
   _tick() {
-    const now = Date.now();
+    const now = performance.now();
     const elapsed = (now - this.lastTickAtMs) / 1000;
     this.lastTickAtMs = now;
     this.position += elapsed;

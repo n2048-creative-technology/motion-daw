@@ -84,7 +84,7 @@ class AudioPlayer {
    * module's header comment for why the two intentionally match. */
   position() {
     if (!this.isPlaying || !this.durationSec) return this.pausedAtSec;
-    const elapsed = (Date.now() - this.startedAtMs) / 1000;
+    const elapsed = (performance.now() - this.startedAtMs) / 1000;
     if (!this.loop) return Math.min(this.pausedAtSec + elapsed, this.durationSec);
     return (this.pausedAtSec + elapsed) % this.durationSec;
   }
@@ -257,7 +257,7 @@ class AudioPlayer {
     // must not let the old process's late exit null out the new one).
     proc.on('exit', () => { if (this.proc === proc) this.proc = null; });
     proc.stderr.on('data', () => {}); // drained, not logged — loglevel error above keeps this quiet in the common case
-    this.startedAtMs = Date.now();
+    this.startedAtMs = performance.now();
     this.pausedAtSec = startAt;
   }
 

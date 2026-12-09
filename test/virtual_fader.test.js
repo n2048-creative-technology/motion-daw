@@ -96,7 +96,7 @@ async function main() {
     // and that the value was tracked for future gap-fill purposes by
     // arming a pass next and checking gapFillValue picks it up.
     transport.activeRecorders.set('probe', { trackId: 'probe', binding: { device: 'RealController', channel: 2, controller: 7 }, min: 0, max: 180, samples: [], lastAcceptedAtMs: null, lastAcceptedValue: null, liveValue: null });
-    transport.position = 0; transport.playStartedAtMs = Date.now();
+    transport.position = 0; transport.playStartedAtMs = performance.now();
     send(conn, { type: 'play' });
     await sleep(20);
     const rec = transport.activeRecorders.get('probe');

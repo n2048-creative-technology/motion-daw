@@ -61,8 +61,24 @@ editing/monitoring.
   single self-contained bundle (JSON + every audio file).
 - **Responsive**: laptop, iPad, and phone (portrait/landscape, with a
   collapsing hamburger menu) are all first-class, not an afterthought.
-- **Multi-tab live sync** — track arm/mute state and MIDI bindings
-  update across every open browser tab via WebSocket.
+- **Real-time multi-GUI sync (mixer-style)** — the server holds all
+  state; every open GUI (laptop, iPad, phone, extra tabs) is a live view
+  of it, like a digital mixer's web remote. Changes in one show up in
+  all the others within tens of milliseconds:
+  - transport: Play/Stop/seek/jog anywhere moves every GUI (and its
+    browser audio); the GUI that pressed Play is the clock, the others
+    follow and correct drift; a GUI opened mid-playback joins in place
+  - every edit (points, clips, tracks, names, ranges, hardware targets,
+    output device, add/delete/reorder, snapshot revert) — the server
+    broadcasts the saved project after each change; a point or clip
+    being dragged is streamed live while it moves
+  - fader moves, recording (live curve), the Record button, the punch
+    range + pre-roll, the open project (all GUIs follow it; switching
+    project starts the transport at 0), the project list, serial and
+    playback-service status
+  - view state (zoom, scroll, selection, open dialogs) stays per device.
+  Remote updates are held back while you're mid-gesture or saving, so
+  nothing jumps under your finger.
 
 ## Screenshots
 

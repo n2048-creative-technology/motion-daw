@@ -1,7 +1,26 @@
 // REST API client for the Servo Web DAW backend.
 const Api = {
+  // Real-time sync: every request carries this GUI's WS client id (so the
+  // server can tag the project_changed broadcast it triggers), and app.js
+  // holds back remote project updates while a change of ours is in flight.
+  clientId: null,
+  inflight: 0,
+  onIdle: null,
   async _json(url, opts) {
-    const res = await fetch(url, opts);
+    opts = { ...(opts || {}) };
+    opts.headers = { ...(opts.headers || {}) };
+    if (this.clientId) opts.headers['X-Client-Id'] = this.clientId;
+    const mutating = opts.method && opts.method !== 'GET';
+    if (mutating) this.inflight += 1;
+    let res;
+    try {
+      res = await fetch(url, opts);
+    } finally {
+      if (mutating) {
+        this.inflight -= 1;
+        if (this.inflight === 0 && this.onIdle) setTimeout(() => this.onIdle(), 0);
+      }
+    }
     const text = await res.text();
     let data;
     try { data = text ? JSON.parse(text) : {}; } catch (e) { data = { raw: text }; }

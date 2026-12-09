@@ -17,6 +17,31 @@
   let motionTrackLimit = 16;
 
   // ---------------------------------------------------------------------
+  // Real-time multi-GUI sync. The server holds all state; every open GUI is
+  // a live view of it (like a digital mixer's web remote). Pieces:
+  //  - transport: Play/Stop/seek from any GUI moves every GUI (applyTransport)
+  //  - project edits: the server broadcasts the saved doc after every change
+  //    (project_changed -> applyRemoteProject), held back while this GUI has
+  //    a pointer gesture or a save in flight so nothing jumps under a drag
+  //  - drags in progress stream as edit_preview so others see them move
+  //  - Record button, punch range, open project and project list are shared
+  // ---------------------------------------------------------------------
+  let myClientId = null;
+  let initDone = false;
+  let loadingProjectId = null;
+  let pointerActive = false;
+  let pendingRemoteDoc = null;
+  let applyingRemoteDoc = false;
+  let applyingRemotePunch = false;
+  // Transport commands we sent whose server echo hasn't come back yet. While
+  // any are outstanding, other transport broadcasts are older than our own
+  // action and are skipped (our echo carries the up-to-date state).
+  let ownTransportPending = 0;
+  let ownTransportPendingSince = 0;
+  const SEEK_TOLERANCE_SEC = 0.25; // a playing GUI further off than this jumps
+  const DRIFT_TOLERANCE_SEC = 0.15; // follower clock drift correction
+
+  // ---------------------------------------------------------------------
   // "If I reload the page while working on a project, the project is
   // gone and I need to open it and do it all again if I moved the zoom
   // and positions. Find a way to maintain a consistent experience on
@@ -239,9 +264,11 @@
     // if any phase throws partway through.
     showLoadingOverlay('Loading project…');
     try {
+      loadingProjectId = id;
       project = await Api.getProject(id);
+      pendingRemoteDoc = null;
       el('projectSelect').value = id;
-      Ws.send({ type: 'select_project', projectId: id });
+      sendTransport({ type: 'select_project', projectId: id });
       await loadAudioBuffers();
       setLoadingStatus('Rendering timeline…');
       Timeline.setProject(project);
@@ -272,12 +299,15 @@
       el('btnDeleteProject').disabled = false;
       el('btnExportProject').disabled = false;
       await refreshSnapshotStatus();
+      el('audioOutputDeviceSelect').value = (project.audioOutput && project.audioOutput.deviceId) || '';
+      followServerTransport();
       try {
         localStorage.setItem(LAST_OPEN_PROJECT_KEY, id);
       } catch (e) {
         console.error('failed to persist last-open project id', e);
       }
     } finally {
+      loadingProjectId = null;
       hideLoadingOverlay();
     }
   }
@@ -458,23 +488,36 @@
     } catch (e) {
       console.error('failed to clean up localStorage for deleted project', e);
     }
-    // Reset the authoring UI back to "no project loaded" — don't leave
-    // stale references to data that no longer exists on disk.
+    clearLoadedProject('project deleted');
+    // Refresh BOTH project dropdowns (main authoring selector + the
+    // playback-service "Run on device" selector) so the deleted project
+    // disappears from both immediately, no reload needed.
+    await refreshProjectList();
+    await refreshPlaybackServiceProjectList();
+  }
+
+  // Reset the authoring UI back to "no project loaded" — don't leave
+  // stale references to data that no longer exists on disk. Also used when
+  // another GUI deletes the project this one has open.
+  function clearLoadedProject(statusText) {
+    if (transportState.state === 'playing' || transportState.state === 'recording') {
+      AudioEngine.stop();
+      stopRaf();
+      transportState.state = 'stopped';
+      el('transportState').textContent = 'stopped';
+    }
     project = null;
+    pendingRemoteDoc = null;
     el('projectSelect').value = '';
     el('currentProjectLabel').textContent = '';
-    el('projectStatus').textContent = 'project deleted';
+    el('projectStatus').textContent = statusText;
     el('btnRevertProject').disabled = true;
     el('btnDeleteProject').disabled = true;
     el('btnExportProject').disabled = true;
     Timeline.setProject(null);
     Timeline.render();
     Mixer.render({ audioTracks: [], motionTracks: [] });
-    // Refresh BOTH project dropdowns (main authoring selector + the
-    // playback-service "Run on device" selector) so the deleted project
-    // disappears from both immediately, no reload needed.
-    await refreshProjectList();
-    await refreshPlaybackServiceProjectList();
+    // (Both project dropdowns refresh from the projects_changed broadcast.)
   }
 
   async function refreshSnapshotStatus() {
@@ -694,7 +737,15 @@
 
   function onSeek(t) {
     setPosition(t);
-    Ws.send({ type: 'pause', position: t }); // stay paused/stopped at new position
+    if (transportState.state === 'playing' || transportState.state === 'recording') {
+      // keep playing from the new spot (every GUI follows the seek)
+      AudioEngine.gotoPosition(t);
+      transportState.clockOwner = myClientId;
+      sendTransport({ type: 'transport_position', position: t });
+    } else {
+      AudioEngine.gotoPosition(t);
+      sendTransport({ type: 'pause', position: t }); // stay paused/stopped at new position
+    }
   }
 
   // ---- Punch segment UI (drag-on-ruler via Timeline, or explicit numeric fields) ----
@@ -710,6 +761,7 @@
     // Timeline.notifyPunchChange() -> this callback.
     el('punchInInput').value = range ? range.punchIn.toFixed(2) : '';
     el('punchOutInput').value = range ? range.punchOut.toFixed(2) : '';
+    if (!applyingRemotePunch) sendPunch(range);
     const pill = el('punchStatus');
     if (range) {
       pill.textContent = `Punch: ${range.punchIn.toFixed(1)}s–${range.punchOut.toFixed(1)}s`;
@@ -762,8 +814,8 @@
       setPosition(startPos);
     }
     AudioEngine.play(startPos);
-    Ws.send({ type: 'transport_position', position: startPos });
-    Ws.send({ type: 'play' });
+    transportState.clockOwner = myClientId;
+    sendTransport({ type: 'play', position: startPos });
     transportState.state = 'playing';
     startRaf();
     el('transportState').textContent = transportState.recordingTracks.length ? 'recording' : 'playing';
@@ -771,7 +823,7 @@
 
   function pause() {
     const pos = AudioEngine.pause();
-    Ws.send({ type: 'pause', position: pos });
+    sendTransport({ type: 'pause', position: pos });
     transportState.state = 'paused';
     setPosition(pos);
     el('transportState').textContent = 'paused';
@@ -781,7 +833,7 @@
 
   function stop() {
     const pos = AudioEngine.stop();
-    Ws.send({ type: 'stop', position: pos });
+    sendTransport({ type: 'stop', position: pos });
     transportState.state = 'stopped';
     setPosition(pos); // Stop halts, does NOT reset position per spec
     el('transportState').textContent = 'stopped';
@@ -810,13 +862,15 @@
   function gotoStart() {
     AudioEngine.gotoPosition(0);
     setPosition(0);
-    Ws.send({ type: 'goto_start' });
+    if (transportState.state === 'playing' || transportState.state === 'recording') transportState.clockOwner = myClientId;
+    sendTransport({ type: 'goto_start' });
   }
   function gotoEnd() {
     const end = Timeline === null ? 0 : (AudioEngine.longestDuration() || maxCurveTime());
     AudioEngine.gotoPosition(end);
     setPosition(end);
-    Ws.send({ type: 'goto_end', end });
+    if (transportState.state === 'playing' || transportState.state === 'recording') transportState.clockOwner = myClientId;
+    sendTransport({ type: 'goto_end', end });
   }
 
   // ---- Jog/scrub the playhead by a small step (Left/Right arrow keys,
@@ -837,7 +891,9 @@
     const target = Math.max(0, end > 0 ? Math.min(end, transportState.position + deltaSeconds) : transportState.position + deltaSeconds);
     AudioEngine.gotoPosition(target);
     setPosition(target);
-    Ws.send({ type: transportState.state === 'playing' || transportState.state === 'recording' ? 'transport_position' : 'pause', position: target });
+    const running = transportState.state === 'playing' || transportState.state === 'recording';
+    if (running) transportState.clockOwner = myClientId;
+    sendTransport({ type: running ? 'transport_position' : 'pause', position: target });
   }
 
   let recordArmed = false;
@@ -876,6 +932,10 @@
     recordArmed = false;
     el('btnRecord').classList.remove('armed');
     Ws.send({ type: 'disarm_record' });
+  }
+  function setRecordArmedUi(armed) {
+    recordArmed = !!armed;
+    el('btnRecord').classList.toggle('armed', recordArmed);
   }
 
   // ---- Keyboard shortcuts ----
@@ -931,14 +991,14 @@
     const tag = a.tagName;
     if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
     if (tag === 'INPUT') {
-      // color/checkbox/range/button/file inputs don't consume Space as
-      // text, but a bare Space on a focused checkbox/button natively
-      // toggles/clicks it (browser default) — treat ALL focused inputs
-      // as "editable" so a shortcut never double-fires alongside that
-      // native behavior, matching the task's "typing a punch-in time
-      // value" example and the general principle of never stealing
-      // keystrokes from a focused form control.
-      return true;
+      // Text-like fields (and sliders, which use the arrow keys) keep their
+      // keystrokes. A checkbox/radio/button input does NOT: after clicking
+      // e.g. "Host audio" or a track's Rec box, Space must still mean
+      // Play/Stop rather than silently re-toggling that box (found driving
+      // the real GUI: click Rec, press Space -> the take never started).
+      // handleKeydown blurs such a control and prevents its native toggle.
+      const type = (a.type || 'text').toLowerCase();
+      return !['checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image'].includes(type);
     }
     if (a.isContentEditable) return true;
     return false;
@@ -992,6 +1052,10 @@
     // (browser reload) and Cmd+Plus (OS zoom) are never intercepted or
     // double-handled.
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    // A focused checkbox/button would otherwise also react natively (Space
+    // toggles/clicks it) on top of the shortcut.
+    const focused = document.activeElement;
+    if (focused && focused !== document.body && [' ', 'Enter'].includes(e.key) && (focused.tagName === 'INPUT' || focused.tagName === 'BUTTON')) focused.blur();
     switch (e.key) {
       case ' ':
         e.preventDefault(); // stop native space-activates-focused-button / page-scroll
@@ -1274,7 +1338,11 @@
       const nowMs = performance.now();
       if (nowMs - lastPositionSyncMs >= POSITION_SYNC_INTERVAL_MS) {
         lastPositionSyncMs = nowMs;
-        Ws.send({ type: 'transport_position', position: pos });
+        // Only the GUI whose clock drives the transport reports it; the
+        // others follow via transport_tick (see applyTransport below).
+        if (!transportState.clockOwner || transportState.clockOwner === myClientId) {
+          Ws.send({ type: 'transport_position', position: pos, periodic: true });
+        }
       }
       // Tape-style progressive erasure: advance the erase boundary for
       // every track currently mid-pass to match the CURRENT playhead
@@ -1678,7 +1746,54 @@
     el('btnPlaybackServiceStop').addEventListener('click', stopPlaybackService);
     el('audioOutputDeviceSelect').addEventListener('change', setProjectAudioOutput);
 
-    Ws.on('transport', (msg) => { transportState = msg; });
+    Ws.on('hello', onHello);
+    Ws.on('transport', applyTransport);
+    Ws.on('transport_tick', (msg) => {
+      if (!project || transportState.clockOwner === myClientId) return;
+      if (transportState.state !== 'playing' && transportState.state !== 'recording') return;
+      if (Math.abs(AudioEngine.currentPosition() - msg.position) > DRIFT_TOLERANCE_SEC) {
+        AudioEngine.gotoPosition(msg.position);
+        setPosition(msg.position);
+      }
+    });
+    Ws.on('punch', (msg) => applyRemotePunch(msg.punchRange, msg.preroll));
+    Ws.on('project_changed', (msg) => {
+      if (!project || msg.projectId !== project.id) return;
+      el('btnRevertProject').disabled = !msg.hasSnapshot;
+      pendingRemoteDoc = msg.doc;
+      flushRemoteProject();
+    });
+    Ws.on('project_deleted', (msg) => {
+      refreshProjectList().then(() => { if (project) el('projectSelect').value = project.id; }).catch(() => {});
+      refreshPlaybackServiceProjectList().catch(() => {});
+      if (project && msg.projectId === project.id) clearLoadedProject('project deleted (from another screen)');
+    });
+    Ws.on('projects_changed', () => {
+      refreshProjectList().then(() => { if (project) el('projectSelect').value = project.id; }).catch(() => {});
+      refreshPlaybackServiceProjectList().catch(() => {});
+    });
+    Ws.on('edit_preview', (msg) => {
+      if (!project || msg.projectId !== project.id) return;
+      if (msg.kind === 'points') Timeline.previewMotionPoints(msg.trackId, msg.points);
+      else if (msg.kind === 'clip') {
+        Timeline.previewClipMove(msg.trackId, msg.clipId, msg.startTime);
+        AudioEngine.setClipStartTime(msg.clipId, msg.startTime);
+      }
+    });
+    Ws.on('playback_service', () => { refreshPlaybackServiceStatus(); });
+    Ws.on('serial_open', () => { refreshSerialStatusUi().catch(() => {}); });
+    Ws.on('serial_close', () => { refreshSerialStatusUi().catch(() => {}); });
+    // Hold remote doc updates while a pointer gesture is in progress here,
+    // and apply them when it ends (see flushRemoteProject). Any gesture also
+    // unlocks audio on a GUI that started playing because of another GUI.
+    window.addEventListener('pointerdown', () => { pointerActive = true; AudioEngine.unlock(); }, true);
+    const pointerEnded = () => { pointerActive = false; setTimeout(flushRemoteProject, 30); };
+    window.addEventListener('pointerup', pointerEnded, true);
+    window.addEventListener('pointercancel', pointerEnded, true);
+    window.addEventListener('blur', pointerEnded);
+    window.addEventListener('keydown', () => AudioEngine.unlock(), true);
+    Api.onIdle = flushRemoteProject;
+    el('prerollInput').addEventListener('change', () => sendPunch(Timeline.getPunchRange()));
     Ws.on('host_audio', (msg) => {
       el('hostAudioToggle').checked = !!msg.enabled;
       const status = el('hostAudioStatus');
@@ -1727,6 +1842,8 @@
       }
     });
     Ws.on('midi_cc', (msg) => {
+      const known = lastFaderCcs.find((c) => c.device === msg.device && c.channel === msg.channel && c.controller === msg.controller);
+      if (known) known.value = msg.value; else lastFaderCcs.push({ device: msg.device, channel: msg.channel, controller: msg.controller, value: msg.value });
       // live meter feedback for the currently-recording track(s) bound to this CC
       if (!project) return;
       for (const track of project.motionTracks) {
@@ -1802,6 +1919,7 @@
       reloadCurvesIfRecorded_punchSafe();
     });
     Ws.on('armed', (msg) => {
+      if (typeof msg.recordArmed === 'boolean') setRecordArmedUi(msg.recordArmed);
       transportState.recordingTracks = msg.tracks;
       if (msg.punchIn !== undefined) transportState.punchIn = msg.punchIn;
       if (msg.punchOut !== undefined) transportState.punchOut = msg.punchOut;
@@ -1828,12 +1946,9 @@
     // Another connected client (or this one, via its own POST response —
     // harmless no-op double-reload in that case) reverted the project to
     // its snapshot; reload so this client's view matches the new live state.
-    Ws.on('project_reverted', (msg) => {
-      if (!project || msg.projectId !== project.id) return;
-      loadProject(project.id);
-    });
+    // (project_reverted is now covered by project_changed)
 
-    Timeline.init({ getProject: () => project, changeCb: onTimelineChange, seekCb: onSeek, punchChangeCb: onPunchChange, selectionChangeCb: updateSelectionButtons, viewStateChangeCb: persistViewStateDebounced });
+    Timeline.init({ getProject: () => project, changeCb: onTimelineChange, seekCb: onSeek, punchChangeCb: onPunchChange, selectionChangeCb: updateSelectionButtons, viewStateChangeCb: persistViewStateDebounced, previewCb: sendEditPreview });
   }
 
   // Same as reloadCurvesIfRecorded() but safe to call even when the
@@ -1850,6 +1965,218 @@
     capturedSamples = {};
     Timeline.render();
     disarmRecord();
+  }
+
+  // ---- Real-time sync helpers (see the header comment near the top) ----
+  let resolveHello;
+  const helloReceived = new Promise((r) => { resolveHello = r; });
+  let helloCount = 0;
+  let lastFaderCcs = []; // last CC value of every controller, from the server's hello
+  function onHello(msg) {
+    myClientId = msg.clientId || null;
+    lastFaderCcs = msg.faders || [];
+    Api.clientId = myClientId;
+    ownTransportPending = 0;
+    helloCount += 1;
+    resolveHello(msg);
+    if (msg.transport) applyTransport(msg.transport);
+    refreshPlaybackServiceStatus();
+    // Reconnected after a drop: pick up whatever changed while we were away.
+    if (helloCount > 1 && project && !loadingProjectId) {
+      Api.getProject(project.id).then((doc) => { pendingRemoteDoc = doc; flushRemoteProject(); })
+        .catch(() => clearLoadedProject('project no longer exists'));
+    }
+  }
+
+  function sendTransport(msg) {
+    ownTransportPending += 1;
+    ownTransportPendingSince = performance.now();
+    Ws.send(msg);
+  }
+
+  function isRunning(state) { return state === 'playing' || state === 'recording'; }
+
+  // A 'transport' broadcast: mirror the shared transport into this GUI.
+  function applyTransport(msg) {
+    const { type, origin, ...state } = msg;
+    if (origin && origin === myClientId && ownTransportPending > 0) ownTransportPending -= 1;
+    else if (ownTransportPending > 0 && performance.now() - ownTransportPendingSince < 2000) return; // older than our own pending action
+    else ownTransportPending = 0;
+    const wasRunning = isRunning(transportState.state);
+    transportState = { ...transportState, ...state, _rxAt: performance.now() };
+    if (typeof state.recordArmed === 'boolean') setRecordArmedUi(state.recordArmed);
+    if (state.punchRange !== undefined) applyRemotePunch(state.punchRange, state.preroll);
+    el('transportState').textContent = state.state;
+    // Every GUI shows the project the server has open.
+    if (initDone && state.projectId && (!project || project.id !== state.projectId) && loadingProjectId !== state.projectId) {
+      if (isRunning(state.state) || wasRunning) { AudioEngine.stop(); stopRaf(); }
+      loadProject(state.projectId).catch((e) => console.error('failed to follow project', e));
+      return;
+    }
+    if (!project || loadingProjectId) return; // loadProject() calls followServerTransport() when done
+    const nowRunning = isRunning(state.state);
+    const pos = state.position;
+    if (nowRunning && !wasRunning) {
+      AudioEngine.play(pos);
+      setPosition(pos);
+      startRaf();
+    } else if (!nowRunning && wasRunning) {
+      AudioEngine.stop();
+      AudioEngine.gotoPosition(pos);
+      setPosition(pos);
+      stopRaf();
+      refreshMixerFromCurves(pos);
+    } else if (nowRunning) {
+      if (Math.abs(AudioEngine.currentPosition() - pos) > SEEK_TOLERANCE_SEC) {
+        AudioEngine.gotoPosition(pos);
+        setPosition(pos);
+      }
+    } else if (Math.abs(AudioEngine.currentPosition() - pos) > 1e-6) {
+      AudioEngine.gotoPosition(pos);
+      setPosition(pos);
+      refreshMixerFromCurves(pos);
+    }
+  }
+
+  // After (re)loading a project: join the shared transport where it is now.
+  function followServerTransport() {
+    const elapsed = transportState._rxAt ? (performance.now() - transportState._rxAt) / 1000 : 0;
+    if (isRunning(transportState.state)) {
+      const pos = (transportState.position || 0) + elapsed;
+      AudioEngine.play(pos);
+      setPosition(pos);
+      startRaf();
+    } else {
+      const pos = transportState.position || 0;
+      AudioEngine.gotoPosition(pos);
+      setPosition(pos);
+      refreshMixerFromCurves(pos);
+      // Tracks without automation: show where their fader was last left
+      // (by any GUI or controller), as the server remembers it.
+      for (const track of project.motionTracks) {
+        const b = track.midiBinding;
+        if (!b || (track.curve.points || []).length) continue;
+        const cc = lastFaderCcs.find((c) => c.device === b.device && c.channel === b.channel && c.controller === b.controller);
+        if (cc) Mixer.setValue(track.id, track.min + (cc.value / 127) * (track.max - track.min), track.min, track.max);
+      }
+    }
+    el('transportState').textContent = transportState.state;
+    if (transportState.punchRange !== undefined) applyRemotePunch(transportState.punchRange, transportState.preroll);
+    setRecordArmedUi(transportState.recordArmed);
+  }
+
+  // Faders show each track's value at the playhead when the transport isn't
+  // running (while running, the raf loop does this every frame).
+  function refreshMixerFromCurves(pos) {
+    if (!project) return;
+    for (const track of project.motionTracks) {
+      if (track.muted || Mixer.isDragging(track.id)) continue;
+      const v = evaluateCurve(track.curve, pos);
+      if (v !== null) Mixer.setValue(track.id, v, track.min, track.max);
+    }
+  }
+
+  function sendPunch(range) {
+    const preroll = Number(el('prerollInput').value) || 0;
+    Ws.send(range ? { type: 'set_punch', punchIn: range.punchIn, punchOut: range.punchOut, preroll } : { type: 'set_punch', punchIn: null, punchOut: null, preroll });
+  }
+  function applyRemotePunch(range, preroll) {
+    applyingRemotePunch = true;
+    try {
+      if (typeof preroll === 'number') el('prerollInput').value = preroll;
+      const cur = Timeline.getPunchRange();
+      if (range && (!cur || cur.punchIn !== range.punchIn || cur.punchOut !== range.punchOut)) Timeline.setPunchRange(range.punchIn, range.punchOut);
+      else if (!range && cur) Timeline.clearPunchRange();
+    } finally {
+      applyingRemotePunch = false;
+    }
+  }
+
+  // Live drag previews, ~30/s per track with the final position always sent.
+  const previewState = new Map(); // key -> { last, timer, payload }
+  function sendEditPreview(kind, trackId, data) {
+    if (!project) return;
+    const payload = kind === 'points'
+      ? { type: 'edit_preview', projectId: project.id, kind, trackId, points: data.map((p) => ({ id: p.id, t: p.t, v: p.v, interp: p.interp })) }
+      : { type: 'edit_preview', projectId: project.id, kind, trackId, clipId: data.clipId, startTime: data.startTime };
+    const key = `${kind}:${trackId}`;
+    const st = previewState.get(key) || { last: 0, timer: null, payload: null };
+    previewState.set(key, st);
+    st.payload = payload;
+    const now = performance.now();
+    if (now - st.last >= 33) {
+      st.last = now;
+      Ws.send(payload);
+    } else if (!st.timer) {
+      st.timer = setTimeout(() => { st.timer = null; st.last = performance.now(); Ws.send(st.payload); }, 33 - (now - st.last));
+    }
+  }
+
+  // Apply the newest server doc once nothing local is in progress.
+  function flushRemoteProject() {
+    if (!pendingRemoteDoc || applyingRemoteDoc || loadingProjectId) return;
+    if (pointerActive || Api.inflight > 0) return;
+    const doc = pendingRemoteDoc;
+    pendingRemoteDoc = null;
+    applyRemoteProject(doc).catch((e) => console.error('failed to apply remote project change', e));
+  }
+  // Compare content only: transient '_' fields and the server's save stamp
+  // don't count as a change (otherwise every echo of our own edit re-rendered).
+  const docKey = (d) => JSON.stringify(d, (k, v) => (k.startsWith('_') || k === 'updatedAt' ? undefined : v));
+  async function applyRemoteProject(doc) {
+    if (!project || doc.id !== project.id) return;
+    if (docKey(doc) === docKey(project)) return; // our own change echoed back: already showing it
+    applyingRemoteDoc = true;
+    try {
+      // Audio: keep decoded buffers for unchanged clips, load new ones, drop removed ones.
+      const old = new Map();
+      for (const t of project.audioTracks || []) for (const c of t.clips || []) old.set(c.id, { clip: c, trackId: t.id });
+      const keep = new Set();
+      const toLoad = [];
+      for (const t of doc.audioTracks || []) {
+        for (const c of t.clips || []) {
+          keep.add(c.id);
+          const o = old.get(c.id);
+          const buf = AudioEngine.getClipBuffer(c.id);
+          if (o && o.clip.fileName === c.fileName && o.trackId === t.id && buf) {
+            c._peaks = o.clip._peaks || Waveform.computePeaks(buf, 1200);
+            AudioEngine.setClipStartTime(c.id, c.startTime);
+          } else if (c.fileName) {
+            toLoad.push({ t, c });
+          }
+        }
+      }
+      for (const id of old.keys()) if (!keep.has(id)) AudioEngine.unloadClip(id);
+      for (const { t, c } of toLoad) {
+        try {
+          AudioEngine.unloadClip(c.id);
+          const buf = await AudioEngine.loadClip(c.id, t.id, `audio/${doc.id}/${c.fileName}`, c.startTime);
+          c._peaks = Waveform.computePeaks(buf, 1200);
+        } catch (e) {
+          console.error('failed to load audio for clip', c.id, e);
+        }
+      }
+      if (!project || project.id !== doc.id) return;
+      // A track being recorded right now keeps its live preview curve.
+      for (const t of doc.motionTracks || []) {
+        if (!recordingPass[t.id]) continue;
+        const local = project.motionTracks.find((x) => x.id === t.id);
+        if (local) t.curve = local.curve;
+      }
+      project = doc;
+      Timeline.setProject(project);
+      Timeline.setDuration(Math.max(AudioEngine.longestDuration(), maxCurveTime() + 5, 60)); // also renders
+      Mixer.render(project);
+      if (!isRunning(transportState.state)) refreshMixerFromCurves(transportState.position || 0);
+      el('currentProjectLabel').textContent = `Project: ${project.name}`;
+      el('projectStatus').textContent = `loaded: ${project.name}`;
+      el('audioOutputDeviceSelect').value = (project.audioOutput && project.audioOutput.deviceId) || '';
+      updateAddMotionTrackButton();
+      for (const t of project.motionTracks) Timeline.refreshTrackEditModal(t.id);
+    } finally {
+      applyingRemoteDoc = false;
+      if (pendingRemoteDoc) flushRemoteProject();
+    }
   }
 
   async function init() {
@@ -1875,15 +2202,20 @@
     // list just fetched above — silently falls back to the pre-existing
     // "nothing selected" behavior rather than erroring, since this is
     // pure convenience, not a hard requirement.
+    // Shared state first: if the server already has a project open (another
+    // GUI is working on it), open that one; otherwise fall back to this
+    // browser's last project.
     try {
+      const hello = await Promise.race([helloReceived, new Promise((r) => setTimeout(() => r(null), 2000))]);
+      const has = (pid) => pid && Array.from(el('projectSelect').options).some((o) => o.value === pid);
+      const serverProjectId = hello && hello.transport && hello.transport.projectId;
       const lastProjectId = localStorage.getItem(LAST_OPEN_PROJECT_KEY);
-      if (lastProjectId) {
-        const stillExists = Array.from(el('projectSelect').options).some((o) => o.value === lastProjectId);
-        if (stillExists) await loadProject(lastProjectId);
-      }
+      if (has(serverProjectId)) await loadProject(serverProjectId);
+      else if (has(lastProjectId)) await loadProject(lastProjectId);
     } catch (e) {
       console.error('failed to auto-reopen last project', e);
     }
+    initDone = true;
     // BUG FIX: the "Run on device" playback-service panel's project
     // dropdown (#playbackServiceProjectSelect) was wired up with a
     // populate function (refreshPlaybackServiceProjectList(), defined

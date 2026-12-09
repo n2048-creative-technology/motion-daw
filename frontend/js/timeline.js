@@ -80,6 +80,8 @@ const Timeline = (() => {
   let onChange = null; // callback(trackType, trackId) when user edits something -> app.js persists + syncs
   let onSeek = null; // callback(timeSec) when user clicks ruler/marker to seek
   let onPunchChange = null; // callback({punchIn, punchOut}|null) when user drag-selects a segment on the ruler
+  let onPreview = null; // callback(kind, trackId, data) while a point/clip drag is in progress (live view for other GUIs)
+  function notifyPreview(kind, trackId, data) { if (onPreview) onPreview(kind, trackId, data); }
   // "Maintain a consistent experience on page reload" — fired (debounced
   // by app.js, not here — this module just reports every raw change)
   // whenever zoom (either axis) or scroll position changes, so app.js
@@ -321,8 +323,41 @@ const Timeline = (() => {
   const rulerCanvas = () => document.getElementById('rulerCanvas');
   const realScrollEl = () => container().parentElement; // #timelineScroll
 
-  function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb, viewStateChangeCb }) {
+  // Live visual feedback for a clip move without a full render(): move just
+  // this clip's drag-handle div and redraw its track's lane canvas. Used by
+  // the local clip drag and by a remote GUI's live drag preview.
+  function redrawClipPosition(track, clip) {
+    const handle = container().querySelector(`.clip-drag-handle[data-clip-id="${clip.id}"]`);
+    if (handle) handle.style.left = timeToX(clip.startTime) + 'px';
+    const canvas = getAudioCanvas(track.id);
+    if (canvas) {
+      const ctx2d = canvas.getContext('2d');
+      ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+      for (const c of track.clips || []) {
+        const b = AudioEngine.getClipBuffer(c.id);
+        const d = b ? b.duration : 0;
+        if (c._peaks) Waveform.draw(ctx2d, c._peaks, timeToX(c.startTime), Math.max(4, timeToX(d)), canvas.height, track.color);
+      }
+    }
+  }
+  function previewClipMove(trackId, clipId, startTime) {
+    const track = project && (project.audioTracks || []).find((t) => t.id === trackId);
+    const clip = track && (track.clips || []).find((c) => c.id === clipId);
+    if (!clip) return;
+    clip.startTime = startTime;
+    redrawClipPosition(track, clip);
+  }
+  function previewMotionPoints(trackId, points) {
+    const track = project && (project.motionTracks || []).find((t) => t.id === trackId);
+    if (!track) return;
+    track.curve.points = points;
+    const canvas = getMotionCanvas(trackId);
+    if (canvas) drawMotionCurve(canvas, track);
+  }
+
+  function init({ getProject, changeCb, seekCb, punchChangeCb, selectionChangeCb, viewStateChangeCb, previewCb }) {
     onChange = changeCb;
+    onPreview = previewCb || null;
     onSeek = seekCb;
     onPunchChange = punchChangeCb || null;
     onSelectionChange = selectionChangeCb || null;
@@ -598,22 +633,8 @@ const Timeline = (() => {
       const clip = track && (track.clips || []).find((c) => c.id === clipDrag.clipId);
       if (!clip) return;
       clip.startTime = newStart;
-      // Live visual feedback without a full render(): move just this
-      // clip's drag-handle div and redraw its track's lane canvas —
-      // matches the "cheap live feedback, persist on release" pattern
-      // motion-point dragging already uses elsewhere in this file.
-      const handle = container().querySelector(`.clip-drag-handle[data-clip-id="${clip.id}"]`);
-      if (handle) handle.style.left = timeToX(newStart) + 'px';
-      const canvas = getAudioCanvas(track.id);
-      if (canvas) {
-        const ctx2d = canvas.getContext('2d');
-        ctx2d.clearRect(0, 0, canvas.width, canvas.height);
-        for (const c of track.clips || []) {
-          const b = AudioEngine.getClipBuffer(c.id);
-          const d = b ? b.duration : 0;
-          if (c._peaks) Waveform.draw(ctx2d, c._peaks, timeToX(c.startTime), Math.max(4, timeToX(d)), canvas.height, track.color);
-        }
-      }
+      redrawClipPosition(track, clip);
+      notifyPreview('clip', track.id, { clipId: clip.id, startTime: newStart });
     }
     function clipDragRelease() {
       if (!clipDrag) return;
@@ -1663,6 +1684,7 @@ const Timeline = (() => {
       dragState.point.v = yToValue(y, track, canvas.height);
       track.curve.points.sort((a, b) => a.t - b.t);
       drawMotionCurve(canvas, track);
+      notifyPreview('points', track.id, track.curve.points);
     });
 
     window.addEventListener('mouseup', (e) => {
@@ -1757,6 +1779,7 @@ const Timeline = (() => {
       dragState.point.v = yToValue(y, track, canvas.height);
       track.curve.points.sort((a, b) => a.t - b.t);
       drawMotionCurve(canvas, track);
+      notifyPreview('points', track.id, track.curve.points);
     }, { passive: false });
 
     canvas.addEventListener('touchend', (e) => {
@@ -2122,6 +2145,7 @@ const Timeline = (() => {
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
     isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal,
+    previewClipMove, previewMotionPoints,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };
 })();

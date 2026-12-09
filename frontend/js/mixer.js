@@ -105,6 +105,8 @@ const Mixer = (() => {
       const track_ = strip.querySelector('.fader-track');
       attachFaderDrag(track_, track, index);
       el.appendChild(strip);
+      const last = shown.get(track.id);
+      if (last) setValue(track.id, last.value, track.min, track.max);
     });
   }
 
@@ -204,7 +206,11 @@ const Mixer = (() => {
     trackEl.addEventListener('touchcancel', () => onUp());
   }
 
+  // Last value shown per track, re-applied by render() so a re-render (e.g. a
+  // project change arriving from another GUI) doesn't blank the faders.
+  const shown = new Map(); // trackId -> { value, min, max }
   function setValue(trackId, value, min, max) {
+    shown.set(trackId, { value, min, max });
     const strip = panel().querySelector(`.mixer-strip[data-track-id="${trackId}"]`);
     if (!strip) return;
     const frac = Math.max(0, Math.min(1, (value - min) / ((max - min) || 1)));

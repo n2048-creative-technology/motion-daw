@@ -61,6 +61,51 @@ app.use('/', express.static(FRONTEND_DIR));
 app.use('/audio', express.static(store.AUDIO_DIR));
 
 // ---------------------------------------------------------------------------
+// Real-time multi-client sync (mixer-style: the server holds all state, every
+// connected GUI is a live view of it). Every successful mutating request under
+// /api/projects is followed by a WS broadcast of the project's full, saved
+// document, so a change made in one GUI shows up in every other one at once
+// without a reload. `origin` is the X-Client-Id of the GUI that made the change
+// (the WS hello hands each connection its id). Changes landing in the same
+// tick are coalesced into one broadcast per project.
+// ---------------------------------------------------------------------------
+let projectRev = 0;
+const pendingProjectChanges = new Map(); // projectId -> origin
+function notifyProjectChanged(projectId, origin = null) {
+  if (!projectId) return;
+  if (!pendingProjectChanges.has(projectId)) {
+    setImmediate(() => {
+      const from = pendingProjectChanges.get(projectId);
+      pendingProjectChanges.delete(projectId);
+      const doc = store.loadProject(projectId);
+      if (!doc) {
+        broadcast({ type: 'project_deleted', projectId, origin: from });
+        return;
+      }
+      broadcast({ type: 'project_changed', projectId, rev: ++projectRev, origin: from, hasSnapshot: store.hasSnapshot(projectId), doc });
+      if (projectId === transport.projectId) transportAudio.prerender(doc);
+    });
+  }
+  pendingProjectChanges.set(projectId, origin);
+}
+function notifyProjectListChanged() {
+  broadcast({ type: 'projects_changed', projects: store.listProjects() });
+}
+app.use('/api', (req, res, next) => {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  const origin = req.get('X-Client-Id') || null;
+  res.on('finish', () => {
+    if (res.statusCode >= 400) return;
+    const m = req.originalUrl.split('?')[0].match(/^\/api\/projects(?:\/([^/]+))?(\/.*)?$/);
+    if (!m) return;
+    const [, id, rest] = m;
+    if (!id || id === 'import' || (!rest && req.method === 'DELETE') || rest === '/rename') notifyProjectListChanged();
+    if (id && id !== 'import') notifyProjectChanged(id, origin);
+  });
+  next();
+});
+
+// ---------------------------------------------------------------------------
 // Project REST API
 // ---------------------------------------------------------------------------
 app.get('/api/projects', (req, res) => {
@@ -154,7 +199,6 @@ app.get('/api/projects/:id/snapshot/status', (req, res) => {
 app.post('/api/projects/:id/revert', (req, res) => {
   try {
     const restored = store.revertToSnapshot(req.params.id);
-    broadcast({ type: 'project_reverted', projectId: req.params.id });
     res.json(restored);
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -534,7 +578,7 @@ const transportAudio = new TransportAudio({
 });
 function transportPositionNow() {
   if ((transport.state !== 'playing' && transport.state !== 'recording') || !transport.playStartedAtMs) return transport.position;
-  return transport.position + (Date.now() - transport.playStartedAtMs) / 1000;
+  return transport.position + (performance.now() - transport.playStartedAtMs) / 1000;
 }
 
 app.post('/api/playback-service/start', async (req, res) => {
@@ -543,6 +587,7 @@ app.post('/api/playback-service/start', async (req, res) => {
     if (!doc) return res.status(404).json({ error: 'project not found' });
     await transportAudio.stop(); // the service takes over the audio output
     await playbackService.start(req.body.projectId);
+    broadcast({ type: 'playback_service', ...playbackService.status() });
     res.json(playbackService.status());
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -551,6 +596,7 @@ app.post('/api/playback-service/start', async (req, res) => {
 
 app.post('/api/playback-service/stop', async (req, res) => {
   await playbackService.stop();
+  broadcast({ type: 'playback_service', ...playbackService.status() });
   res.json(playbackService.status());
 });
 
@@ -733,6 +779,7 @@ function handleIncomingMidiCc(msg) {
         track.midiBinding = { device: msg.device, channel: msg.channel, controller: msg.controller };
         store.saveProject(doc);
         broadcast({ type: 'midi_learned', projectId: doc.id, trackId: track.id, binding: track.midiBinding });
+        notifyProjectChanged(doc.id);
       } catch (e) { /* track vanished, ignore */ }
     }
     learnArmed = null;
@@ -743,10 +790,10 @@ function handleIncomingMidiCc(msg) {
   // UNLESS a punch window is active and the current transport position is
   // outside [punchIn, punchOut). During pre-roll (before punchIn) and at/
   // after punchOut, audio/transport keep running but capture is skipped.
-  const t = transport.position + (Date.now() - transport.playStartedAtMs) / 1000;
+  const t = transport.position + (performance.now() - transport.playStartedAtMs) / 1000;
   const punchActive = transport.punchIn !== null && transport.punchOut !== null;
   const withinPunch = !punchActive || (t >= transport.punchIn && t < transport.punchOut);
-  const nowMs = Date.now();
+  const nowMs = performance.now();
   for (const rec of transport.activeRecorders.values()) {
     if (
       rec.binding &&
@@ -754,7 +801,16 @@ function handleIncomingMidiCc(msg) {
       rec.binding.channel === msg.channel &&
       rec.binding.controller === msg.controller
     ) {
-      if (!withinPunch) continue; // pre-roll or past punch-out: no capture, but keep running
+      if (!withinPunch) {
+        // Pre-roll (or past punch-out): no capture. But a move during the
+        // pre-roll is the performer getting into position, so it becomes the
+        // value held from punch-in until the first captured sample (the
+        // gap-fill). It used to keep the value from when Play was pressed,
+        // which wrote a jump to the OLD fader position at punch-in (found
+        // driving the real GUI: 158.7 -> 51.0 -> 171.5 within 43 ms).
+        if (!rec.seeded) rec.gapFillValue = rec.min + (msg.value / 127) * (rec.max - rec.min);
+        continue;
+      }
       // Live mute gate: checked against transport.trackFlags (in-memory,
       // authoritative — see its own comment) on EVERY incoming CC, not
       // once at arm-time. A track muted mid-pass stops accepting new
@@ -811,7 +867,7 @@ function handleIncomingMidiCc(msg) {
           rec.pendingTimer = setTimeout(() => {
             rec.pendingTimer = null;
             if (transport.activeRecorders.get(rec.trackId) !== rec) return; // pass ended / track disarmed
-            flushPendingSample(rec, Date.now());
+            flushPendingSample(rec, performance.now());
           }, wait);
         }
         continue;
@@ -841,7 +897,7 @@ function driveIdleHardware(msg) {
   const key = bindingKey(msg);
   const st = idleDrive.get(key) || { lastSentAt: 0, pending: null, timer: null };
   idleDrive.set(key, st);
-  const now = Date.now();
+  const now = performance.now();
   if (now - st.lastSentAt >= IDLE_DRIVE_INTERVAL_MS) {
     st.pending = null;
     st.lastSentAt = now;
@@ -855,7 +911,7 @@ function driveIdleHardware(msg) {
       const m = st.pending;
       st.pending = null;
       if (!m || transport.state === 'playing' || transport.state === 'recording') return;
-      st.lastSentAt = Date.now();
+      st.lastSentAt = performance.now();
       sendIdleMoves(m);
     }, IDLE_DRIVE_INTERVAL_MS - (now - st.lastSentAt));
   }
@@ -944,7 +1000,7 @@ const transport = {
   projectId: null,
   state: 'stopped', // 'stopped' | 'playing' | 'paused' | 'recording'
   position: 0, // seconds
-  playStartedAtMs: null, // Date.now() when play/record last (re)started, used to extrapolate
+  playStartedAtMs: null, // performance.now() (monotonic: immune to system clock steps) when play/record last (re)started, used to extrapolate
   activeRecorders: new Map(), // trackId -> {trackId, binding, min, max, samples:[{t,v}]}
   serialTickInterval: null,
   // Punch-in/out window for the CURRENT/LAST-armed recording pass, in
@@ -953,6 +1009,13 @@ const transport = {
   punchIn: null,
   punchOut: null,
   preroll: 2, // seconds, adjustable via arm_record's `preroll` field
+  // Shared GUI state (every connected GUI mirrors these):
+  recordArmed: false, // the Record button
+  punchRange: null, // {punchIn, punchOut} drawn on the ruler, or null
+  // The connection whose Web Audio clock drives the transport (the one that
+  // last pressed Play or sought). Only its periodic position updates are
+  // accepted, so several playing GUIs can't fight over the position.
+  clockOwner: null,
   // ---------------------------------------------------------------------
   // AUTHORITATIVE, IN-MEMORY per-track armed/muted state.
   //
@@ -992,7 +1055,7 @@ function startSerialTicker() {
   if (transport.serialTickInterval) return;
   transport.serialTickInterval = setInterval(() => {
     if (transport.state !== 'playing' && transport.state !== 'recording') return;
-    const elapsedMs = Date.now() - transport.playStartedAtMs;
+    const elapsedMs = performance.now() - transport.playStartedAtMs;
     const t = transport.position + elapsedMs / 1000;
 
     // Punch-out auto-stop: ends the ACTIVE RECORDING specifically once
@@ -1066,20 +1129,23 @@ if (fs.existsSync(CERT_PATH) && fs.existsSync(KEY_PATH)) {
   wssSecure.on('connection', (ws) => wss.emit('connection', ws));
 }
 
-function broadcast(msg) {
+function broadcast(msg, except = null) {
   const data = JSON.stringify(msg);
   for (const client of wss.clients) {
-    if (client.readyState === 1) client.send(data);
+    if (client.readyState === 1 && client !== except) client.send(data);
   }
   if (wssSecure) {
     for (const client of wssSecure.clients) {
-      if (client.readyState === 1) client.send(data);
+      if (client.readyState === 1 && client !== except) client.send(data);
     }
   }
 }
 
+let nextClientId = 1;
 wss.on('connection', (ws) => {
-  ws.send(JSON.stringify({ type: 'hello', transport: publicTransportState() }));
+  ws.clientId = `c${nextClientId++}-${uuidv4().slice(0, 8)}`;
+  const faders = [...lastKnownMidiValue.entries()].map(([k, value]) => { const [device, channel, controller] = k.split('||'); return { device, channel: Number(channel), controller: Number(controller), value }; });
+  ws.send(JSON.stringify({ type: 'hello', clientId: ws.clientId, transport: publicTransportState(), playbackService: playbackService.status(), faders }));
   ws.send(JSON.stringify({ type: 'host_audio', ...transportAudio.status() }));
 
   ws.on('message', (raw) => {
@@ -1093,17 +1159,36 @@ function publicTransportState() {
   return {
     projectId: transport.projectId,
     state: transport.state,
-    position: transport.position,
+    position: transportPositionNow(), // live position while running, not the last sync
     recordingTracks: [...transport.activeRecorders.keys()],
     punchIn: transport.punchIn,
     punchOut: transport.punchOut,
     preroll: transport.preroll,
+    recordArmed: transport.recordArmed,
+    punchRange: transport.punchRange,
+    clockOwner: transport.clockOwner,
   };
 }
 
 function handleWsMessage(msg, ws) {
   switch (msg.type) {
     case 'select_project': {
+      if (typeof msg.projectId !== 'string' || !msg.projectId) break;
+      if (msg.projectId !== transport.projectId) {
+        // Switching project: every GUI follows (see the transport handler in
+        // app.js), and the transport starts fresh at 0 instead of carrying the
+        // previous project's position over.
+        if (transport.state === 'playing' || transport.state === 'recording') finalizeRecorders();
+        transport.state = 'stopped';
+        transport.position = 0;
+        transport.playStartedAtMs = null;
+        transport.recordArmed = false;
+        transport.punchRange = null;
+        transport.activeRecorders.clear();
+        transport.punchIn = null;
+        transport.punchOut = null;
+        transportAudio.stop().catch(() => {});
+      }
       transport.projectId = msg.projectId;
       // Seed transport.trackFlags from disk ONLY for tracks not already
       // present in the live Map. Disk is the source of truth for INITIAL
@@ -1125,7 +1210,7 @@ function handleWsMessage(msg, ws) {
         }
         transportAudio.prerender(doc);
       }
-      broadcast({ type: 'transport', ...publicTransportState() });
+      broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
       break;
     }
     case 'set_track_flags': {
@@ -1165,11 +1250,38 @@ function handleWsMessage(msg, ws) {
     case 'transport_position': {
       // frontend's Web Audio clock is authoritative; keep backend in sync
       // for serial ticking + recording timestamps without drifting.
+      // periodic: the clock owner's running update (relayed to the other
+      // GUIs as transport_tick for drift correction). Otherwise it's a seek:
+      // the sender becomes the clock owner and every GUI jumps there.
+      if (typeof msg.position !== 'number') break;
+      if (msg.periodic && transport.clockOwner && ws && ws.clientId !== transport.clockOwner) break;
       transport.position = msg.position;
-      transport.playStartedAtMs = Date.now();
-      if (transport.state === 'playing' || transport.state === 'recording') {
+      transport.playStartedAtMs = performance.now();
+      const running = transport.state === 'playing' || transport.state === 'recording';
+      if (running) {
         transportAudio.sync(currentDoc(), msg.position).catch(() => {});
       }
+      if (msg.periodic) {
+        if (running) broadcast({ type: 'transport_tick', position: msg.position }, ws);
+      } else {
+        if (ws && ws.clientId) transport.clockOwner = ws.clientId;
+        broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
+      }
+      break;
+    }
+    case 'set_punch': {
+      // The punch range drawn on the ruler + pre-roll, shared by every GUI.
+      const range = (typeof msg.punchIn === 'number' && typeof msg.punchOut === 'number') ? { punchIn: msg.punchIn, punchOut: msg.punchOut } : null;
+      if (typeof msg.preroll === 'number' && msg.preroll >= 0) transport.preroll = msg.preroll;
+      transport.punchRange = range;
+      broadcast({ type: 'punch', punchRange: range, preroll: transport.preroll }, ws);
+      break;
+    }
+    case 'edit_preview': {
+      // Live, unsaved preview of an edit gesture in progress (a point or clip
+      // being dragged) so other GUIs follow it as it moves. The saved result
+      // still arrives as project_changed when the gesture ends.
+      broadcast({ ...msg, origin: ws && ws.clientId }, ws);
       break;
     }
     case 'set_host_audio': {
@@ -1178,8 +1290,10 @@ function handleWsMessage(msg, ws) {
       break;
     }
     case 'play': {
+      if (typeof msg.position === 'number') transport.position = msg.position;
       transport.state = transport.activeRecorders.size > 0 ? 'recording' : 'playing';
-      transport.playStartedAtMs = Date.now();
+      transport.playStartedAtMs = performance.now();
+      if (ws && ws.clientId) transport.clockOwner = ws.clientId;
       if (transport.state === 'recording') {
         // Seed each armed recorder's gap-fill state: windowStart is where
         // THIS pass's actual capture window begins (punchIn for punch
@@ -1213,7 +1327,7 @@ function handleWsMessage(msg, ws) {
         }
       }
       transportAudio.play(currentDoc(), transportPositionNow).catch(() => {});
-      broadcast({ type: 'transport', ...publicTransportState() });
+      broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
       break;
     }
     case 'pause': {
@@ -1221,7 +1335,7 @@ function handleWsMessage(msg, ws) {
       transport.position = msg.position !== undefined ? msg.position : transport.position;
       transport.state = 'paused';
       transportAudio.stop().then(() => transportAudio.prerender(currentDoc())).catch(() => {});
-      broadcast({ type: 'transport', ...publicTransportState() });
+      broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
       break;
     }
     case 'stop': {
@@ -1230,21 +1344,21 @@ function handleWsMessage(msg, ws) {
       transport.position = msg.position !== undefined ? msg.position : transport.position;
       transport.state = 'stopped';
       transportAudio.stop().then(() => transportAudio.prerender(currentDoc())).catch(() => {});
-      broadcast({ type: 'transport', ...publicTransportState() });
+      broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
       break;
     }
     case 'goto_start': {
       transport.position = 0;
-      transport.playStartedAtMs = Date.now(); // a jump while playing restarts the elapsed-time clock from here
+      transport.playStartedAtMs = performance.now(); // a jump while playing restarts the elapsed-time clock from here
       if (transport.state === 'playing' || transport.state === 'recording') transportAudio.sync(currentDoc(), 0).catch(() => {});
-      broadcast({ type: 'transport', ...publicTransportState() });
+      broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
       break;
     }
     case 'goto_end': {
       transport.position = msg.end || transport.position;
-      transport.playStartedAtMs = Date.now();
+      transport.playStartedAtMs = performance.now();
       if (transport.state === 'playing' || transport.state === 'recording') transportAudio.sync(currentDoc(), transport.position).catch(() => {});
-      broadcast({ type: 'transport', ...publicTransportState() });
+      broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
       break;
     }
     case 'arm_record': {
@@ -1349,14 +1463,16 @@ function handleWsMessage(msg, ws) {
           });
         }
       }
-      broadcast({ type: 'armed', tracks: [...transport.activeRecorders.keys()], punchIn: transport.punchIn, punchOut: transport.punchOut, preroll: transport.preroll });
+      transport.recordArmed = true;
+      broadcast({ type: 'armed', recordArmed: true, tracks: [...transport.activeRecorders.keys()], punchIn: transport.punchIn, punchOut: transport.punchOut, preroll: transport.preroll });
       break;
     }
     case 'disarm_record': {
       transport.activeRecorders.clear();
       transport.punchIn = null;
       transport.punchOut = null;
-      broadcast({ type: 'armed', tracks: [], punchIn: null, punchOut: null, preroll: transport.preroll });
+      transport.recordArmed = false;
+      broadcast({ type: 'armed', recordArmed: false, tracks: [], punchIn: null, punchOut: null, preroll: transport.preroll });
       break;
     }
     case 'midi_cc': {
@@ -1376,7 +1492,7 @@ function finalizeRecorders() {
   const punchActive = transport.punchIn !== null && transport.punchOut !== null;
   if (doc) {
     for (const rec of transport.activeRecorders.values()) {
-      flushPendingSample(rec, Date.now()); // don't lose a held trailing sample
+      flushPendingSample(rec, performance.now()); // don't lose a held trailing sample
       if (rec.samples.length === 0) continue;
       // NO SIMPLIFICATION ON FINALIZE (reverses the previous pass's
       // resampleToPoints(..., {epsilon: 0.0003}) call entirely, per
@@ -1437,6 +1553,7 @@ function finalizeRecorders() {
     }
     store.saveProject(doc);
     broadcast({ type: 'recording_finalized', projectId: doc.id });
+    notifyProjectChanged(doc.id);
   }
   transport.activeRecorders.clear();
   transport.punchIn = null;
