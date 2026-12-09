@@ -742,6 +742,7 @@
       // keep playing from the new spot (every GUI follows the seek)
       AudioEngine.gotoPosition(t);
       transportState.clockOwner = myClientId;
+      updateBrowserMute();
       sendTransport({ type: 'transport_position', position: t });
     } else {
       AudioEngine.gotoPosition(t);
@@ -816,6 +817,7 @@
     }
     AudioEngine.play(startPos);
     transportState.clockOwner = myClientId;
+    updateBrowserMute();
     sendTransport({ type: 'play', position: startPos });
     transportState.state = 'playing';
     startRaf();
@@ -864,6 +866,7 @@
     AudioEngine.gotoPosition(0);
     setPosition(0);
     if (transportState.state === 'playing' || transportState.state === 'recording') transportState.clockOwner = myClientId;
+    updateBrowserMute();
     sendTransport({ type: 'goto_start' });
   }
   function gotoEnd() {
@@ -871,6 +874,7 @@
     AudioEngine.gotoPosition(end);
     setPosition(end);
     if (transportState.state === 'playing' || transportState.state === 'recording') transportState.clockOwner = myClientId;
+    updateBrowserMute();
     sendTransport({ type: 'goto_end', end });
   }
 
@@ -894,6 +898,7 @@
     setPosition(target);
     const running = transportState.state === 'playing' || transportState.state === 'recording';
     if (running) transportState.clockOwner = myClientId;
+    updateBrowserMute();
     sendTransport({ type: running ? 'transport_position' : 'pause', position: target });
   }
 
@@ -1518,10 +1523,22 @@
       }
       sel.value = dev;
     }
-    AudioEngine.setMuted(!!dev);
+    updateBrowserMute();
     el('audioOutputStatus').textContent = dev
       ? `Server output, ${out.channelCount} channels: each track plays on its assigned channel (track ✎ → Output channel). Browsers stay silent.`
       : 'Every open GUI plays a mono mix of all tracks; the server stays silent. The playback service runs motion only.';
+  }
+
+  // In "This browser" mode only the GUI in control plays the sound: the one
+  // that pressed Play or last moved the playhead (the server's clockOwner).
+  // Other open GUIs — e.g. a tab left open on the server computer while
+  // you control from an iPad — stay silent. With a server output selected
+  // every browser is silent.
+  function updateBrowserMute() {
+    const serverOutput = !!(project && project.audioOutput);
+    const owner = transportState.clockOwner;
+    const someoneElse = isRunning(transportState.state) && owner && owner !== myClientId;
+    AudioEngine.setMuted(serverOutput || !!someoneElse);
   }
 
   async function setProjectAudioOutput(e) {
@@ -2026,6 +2043,7 @@
     else ownTransportPending = 0;
     const wasRunning = isRunning(transportState.state);
     transportState = { ...transportState, ...state, _rxAt: performance.now() };
+    updateBrowserMute();
     if (typeof state.recordArmed === 'boolean') setRecordArmedUi(state.recordArmed);
     if (state.punchRange !== undefined) applyRemotePunch(state.punchRange, state.preroll);
     el('transportState').textContent = state.state;

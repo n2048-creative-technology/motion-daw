@@ -53,9 +53,10 @@ editing/monitoring.
   GUI, chosen in the transport bar's 🔊 dropdown (in the ☰ menu on a
   phone) or under Service → Audio output; both show the same list:
   - **This browser — mono mix** (first entry, the default for a new
-    project): every open GUI plays a mono mix of all tracks itself and
-    the server stays silent. Use this when the GUI runs on a remote
-    device. The playback service runs motion only.
+    project): the GUI in control (the one that pressed Play, or last
+    moved the playhead) plays a mono mix of all tracks; every other open
+    GUI and the server stay silent. Use this when the GUI runs on a
+    remote device. The playback service runs motion only.
   - **A server output** (sound-server sink or `hw:` device): pressing
     Play plays the project on the server's sound card, each track on its
     assigned channel (track ✎ → Output channel), following

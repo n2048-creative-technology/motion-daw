@@ -1365,6 +1365,7 @@ function handleWsMessage(msg, ws) {
     case 'goto_start': {
       transport.position = 0;
       transport.playStartedAtMs = performance.now(); // a jump while playing restarts the elapsed-time clock from here
+      if ((transport.state === 'playing' || transport.state === 'recording') && ws && ws.clientId) transport.clockOwner = ws.clientId; // a jump while playing takes control, like a timeline seek
       if (transport.state === 'playing' || transport.state === 'recording') transportAudio.sync(currentDoc(), 0).catch(() => {});
       broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
       break;
@@ -1372,6 +1373,7 @@ function handleWsMessage(msg, ws) {
     case 'goto_end': {
       transport.position = msg.end || transport.position;
       transport.playStartedAtMs = performance.now();
+      if ((transport.state === 'playing' || transport.state === 'recording') && ws && ws.clientId) transport.clockOwner = ws.clientId; // a jump while playing takes control, like a timeline seek
       if (transport.state === 'playing' || transport.state === 'recording') transportAudio.sync(currentDoc(), transport.position).catch(() => {});
       broadcast({ type: 'transport', origin: ws && ws.clientId, ...publicTransportState() });
       break;
