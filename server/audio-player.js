@@ -39,7 +39,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const { managedBySoundServer } = require('./audio-devices');
+const { managedBySoundServer, soundServerSinkName } = require('./audio-devices');
 
 const RENDER_SAMPLE_RATE = 48000;
 
@@ -98,7 +98,11 @@ class AudioPlayer {
    * someone expecting it to just not play. durationSec is the longest
    * clip extent across every mapped track (0 if nothing is mapped).
    */
-  async render(doc) {
+  // opts.minDurationSec: pad the mix with silence to at least this length.
+  // The playback service passes its loop length (which also counts motion
+  // automation past the end of the audio) so audio and motion loop together.
+  async render(doc, opts = {}) {
+    const minDurationSec = Math.max(0, Number(opts.minDurationSec) || 0);
     if (!doc.audioOutput) throw new Error('project has no audio output device selected');
     const channelCount = doc.audioOutput.channelCount;
     const audioDir = this.deps.audioDir(doc.id);
@@ -110,11 +114,12 @@ class AudioPlayer {
       // PlaybackService.computeDuration()'s own "floor at 1s so an
       // empty project doesn't divide-by-zero loop instantly" posture.
       const outPath = path.join(os.tmpdir(), `webdaw-audio-${this.renderTag}${doc.id}.wav`);
-      await execFileP('ffmpeg', ['-y', '-f', 'lavfi', '-i', `anullsrc=channel_layout=${channelCount}c:sample_rate=${RENDER_SAMPLE_RATE}`, '-t', '1', outPath]);
+      const silentSec = Math.max(1, minDurationSec);
+      await execFileP('ffmpeg', ['-y', '-f', 'lavfi', '-i', `anullsrc=channel_layout=${channelCount}c:sample_rate=${RENDER_SAMPLE_RATE}`, '-t', String(silentSec), outPath]);
       this.renderPath = outPath;
       this.renderedForProjectId = doc.id;
-      this.durationSec = 1;
-      return { path: outPath, durationSec: 1 };
+      this.durationSec = silentSec;
+      return { path: outPath, durationSec: silentSec };
     }
 
     // Longest extent across every MAPPED track's clips (unmapped tracks
@@ -134,13 +139,15 @@ class AudioPlayer {
         durationSec = Math.max(durationSec, (clip.startTime || 0) + dur);
       }
     }
+    durationSec = Math.max(durationSec, minDurationSec);
     if (clipMeta.length === 0) {
       const outPath = path.join(os.tmpdir(), `webdaw-audio-${this.renderTag}${doc.id}.wav`);
-      await execFileP('ffmpeg', ['-y', '-f', 'lavfi', '-i', `anullsrc=channel_layout=${channelCount}c:sample_rate=${RENDER_SAMPLE_RATE}`, '-t', '1', outPath]);
+      const silentSec = Math.max(1, minDurationSec);
+      await execFileP('ffmpeg', ['-y', '-f', 'lavfi', '-i', `anullsrc=channel_layout=${channelCount}c:sample_rate=${RENDER_SAMPLE_RATE}`, '-t', String(silentSec), outPath]);
       this.renderPath = outPath;
       this.renderedForProjectId = doc.id;
-      this.durationSec = 1;
-      return { path: outPath, durationSec: 1 };
+      this.durationSec = silentSec;
+      return { path: outPath, durationSec: silentSec };
     }
 
     // Build a filter_complex: each clip is delayed to its startTime
@@ -250,13 +257,23 @@ class AudioPlayer {
     const args = ['-hide_banner', '-loglevel', 'error'];
     if (startAt > 0) args.push('-ss', String(startAt));
     if (this.loop) args.push('-stream_loop', '-1');
-    args.push('-i', this.renderPath, '-f', 'alsa', deviceId);
+    const sink = soundServerSinkName(deviceId);
+    if (sink) args.push('-i', this.renderPath, '-f', 'pulse', '-name', 'Servo Web DAW', '-device', sink, 'webdaw');
+    else args.push('-i', this.renderPath, '-f', 'alsa', deviceId);
     const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
     this.proc = proc;
     // Only clear this.proc if it's still THIS process (a fast stop+start
     // must not let the old process's late exit null out the new one).
-    proc.on('exit', () => { if (this.proc === proc) this.proc = null; });
-    proc.stderr.on('data', () => {}); // drained, not logged — loglevel error above keeps this quiet in the common case
+    // If ffmpeg dies on its own (output device gone, sink missing, ...),
+    // keep the reason so the service/host-audio status can show it.
+    let stderrTail = '';
+    this.lastError = null;
+    proc.stderr.on('data', (d) => { stderrTail = (stderrTail + d).slice(-400); });
+    proc.on('exit', (code, signal) => {
+      if (this.proc !== proc) return;
+      this.proc = null;
+      if (signal !== 'SIGKILL') this.lastError = `audio output stopped (ffmpeg ${signal || 'exit ' + code}): ${stderrTail.trim().split('\n').pop() || 'no details'}`;
+    });
     this.startedAtMs = performance.now();
     this.pausedAtSec = startAt;
   }

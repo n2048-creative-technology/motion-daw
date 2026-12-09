@@ -175,9 +175,9 @@
          above) — it needs a device selected here first to know how
          many channels are even available to map to. -->
     <div class="audio-output-panel" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
-      <label style="font-size:12px;color:var(--text-dim)">Audio output device
+      <label style="font-size:12px;color:var(--text-dim)">Audio output — where the project's sound plays
         <select id="audioOutputDeviceSelect" style="width:100%;margin-top:4px">
-          <option value="">— none selected —</option>
+          <option value="">This browser — mono mix</option>
         </select>
       </label>
       <div id="audioOutputStatus" style="font-size:11px;color:var(--text-dim);margin-top:4px"></div>
@@ -359,12 +359,13 @@
         <span id="punchStatus" class="status-pill offline" title="Current punch-in/out recording window (off = full-pass record)">Punch: off</span>
       </span>
 
-      <!-- Where audio plays. "Host" = the machine running the server, through
-           the output + channel mapping set in the Service modal (shared by
-           every client, see server/transport-audio.js). "Browser" = this
-           device's own Web Audio mono mix (per device, localStorage). -->
-      <label title="Play the project's audio on the host computer (Service → Audio output) while the transport plays. Shared by all connected clients."><input type="checkbox" id="hostAudioToggle" checked /> Host audio <span id="hostAudioStatus" class="status-text"></span></label>
-      <label title="Play audio in this browser (mono mix). Per device: turn off on an iPad, or on the host's own browser when Host audio is on."><input type="checkbox" id="browserAudioToggle" checked /> Browser audio</label>
+      <!-- Where the project's sound plays — a project setting, shared by every
+           GUI, the same list as Service → Audio output. "This browser" (the
+           default): every open GUI plays a mono mix of all tracks itself, the
+           server stays silent — for using the GUI from a remote device.
+           A server output: the host plays each track on its assigned channel
+           (server/transport-audio.js) and the browsers stay silent. -->
+      <label class="audio-mode" title="Where the sound plays. This browser: each open GUI plays a mono mix of all tracks (use this from a remote device). A server output: the server's sound card plays each track on its assigned channel; browsers stay silent. Same setting as Service → Audio output.">🔊 <select id="audioModeSelect" style="max-width:230px"><option value="">This browser — mono mix</option></select> <span id="hostAudioStatus" class="status-text"></span></label>
       <span class="spacer"></span>
       <button id="btnShortcuts" title="Keyboard shortcuts reference">⌨ Shortcuts</button>
       <label><input type="checkbox" id="mixerToggle" checked /> Mixer</label>

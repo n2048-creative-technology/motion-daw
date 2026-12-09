@@ -1912,7 +1912,9 @@ const Timeline = (() => {
       // object this whole module already reads everywhere else) fresh
       // on every open rather than cached.
       const chSelect = document.getElementById('teOutputChannel');
-      chSelect.innerHTML = '<option value="">– (unmapped, won\'t play on the installation) –</option>';
+      chSelect.innerHTML = project.audioOutput
+        ? '<option value="">– (unmapped, won\'t play on the server output) –</option>'
+        : '<option value="">– audio plays in the browser (mono mix); choose a server output under 🔊 to map channels –</option>';
       if (project.audioOutput) {
         for (let ch = 1; ch <= project.audioOutput.channelCount; ch++) {
           const opt = document.createElement('option');
@@ -1921,7 +1923,7 @@ const Timeline = (() => {
           chSelect.appendChild(opt);
         }
       }
-      chSelect.value = track.outputChannel ? String(track.outputChannel) : '';
+      chSelect.value = project.audioOutput && track.outputChannel ? String(track.outputChannel) : '';
       chSelect.disabled = !project.audioOutput;
       chSelect.onchange = (e) => {
         const channel = e.target.value === '' ? null : Number(e.target.value);

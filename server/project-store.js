@@ -378,7 +378,10 @@ function addAudioTrack(doc, { name, color, fileName }) {
     filePath: fileName || null,
     clips: fileName ? [{ id: uuidv4(), fileName, filePath: fileName, startTime: 0 }] : [],
     markers: [],
-    outputChannel: null, // unmapped until the user assigns a real hardware channel (see audio-devices.js / README "Audio output hardware mapping")
+    // With a server output selected, a new track starts on the next channel
+    // (1, 2, … wrapping) so it's audible there; with "This browser" (no
+    // output) it stays unmapped — the browser plays a mono mix anyway.
+    outputChannel: doc.audioOutput ? (doc.audioTracks.length % doc.audioOutput.channelCount) + 1 : null,
     // No mute/pin on audio tracks (removed per explicit request — see
     // this function's git history for the previous `muted`/`pinned`
     // fields if ever needed again). Motion tracks keep their own

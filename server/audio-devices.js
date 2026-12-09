@@ -99,6 +99,37 @@ async function defaultSinkChannels() {
   return null;
 }
 
+/** Every output (sink) of the running sound server, so a specific one
+ * (built-in speakers, HDMI, a USB interface, ...) can be chosen instead of
+ * only "the default". Played through the sound server, so it never takes
+ * the card away from the desktop. Id: `pulse-sink:<sink name>` (works for
+ * PipeWire via pipewire-pulse, and PulseAudio). [] if pactl is unavailable. */
+async function listSoundServerSinks() {
+  const r = await execFileP('pactl', ['-f', 'json', 'list', 'sinks']);
+  if (r.err) return [];
+  let sinks;
+  try { sinks = JSON.parse(r.stdout); } catch (e) { return []; }
+  const def = await execFileP('pactl', ['get-default-sink']);
+  const defName = def.err ? null : def.stdout.trim();
+  return sinks.map((sk) => {
+    const m = /(\d+)ch/.exec(sk.sample_specification || '');
+    return {
+      id: `pulse-sink:${sk.name}`,
+      cardName: 'System sound server',
+      deviceName: `${sk.description || sk.name}${sk.name === defName ? ' (default)' : ''}`,
+      channels: m ? Number(m[1]) : null,
+      channelMap: sk.channel_map || null,
+      managedBy: null,
+    };
+  });
+}
+
+/** Sink name of a `pulse-sink:` device id, else null. */
+function soundServerSinkName(deviceId) {
+  const m = /^pulse-sink:(.+)$/.exec(String(deviceId));
+  return m ? m[1] : null;
+}
+
 function execFileP(cmd, args, opts) {
   return new Promise((resolve) => {
     execFile(cmd, args, { timeout: 4000, ...opts }, (err, stdout, stderr) => {
@@ -171,11 +202,13 @@ async function listOutputDevices() {
     const plugins = await execFileP('aplay', ['-L']);
     const names = plugins.stdout.split('\n').filter((l) => /^\S/.test(l));
     const pcm = names.includes('pipewire') ? 'pipewire' : names.includes('pulse') ? 'pulse' : null;
+    const sinks = await listSoundServerSinks();
+    devices.unshift(...sinks);
     if (pcm) {
       devices.unshift({
         id: pcm,
         cardName: 'System sound server',
-        deviceName: `${pcm === 'pipewire' ? 'PipeWire' : 'PulseAudio'} default output (shared)`,
+        deviceName: `${pcm === 'pipewire' ? 'PipeWire' : 'PulseAudio'} default output (follows the desktop's choice)`,
         channels: await defaultSinkChannels(),
         managedBy: null,
       });
@@ -184,4 +217,4 @@ async function listOutputDevices() {
   return devices;
 }
 
-module.exports = { listOutputDevices, parseAplayList, managedBySoundServer, soundServerCards };
+module.exports = { listOutputDevices, parseAplayList, managedBySoundServer, soundServerCards, listSoundServerSinks, soundServerSinkName };

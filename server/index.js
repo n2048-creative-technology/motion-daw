@@ -83,7 +83,7 @@ function notifyProjectChanged(projectId, origin = null) {
         return;
       }
       broadcast({ type: 'project_changed', projectId, rev: ++projectRev, origin: from, hasSnapshot: store.hasSnapshot(projectId), doc });
-      if (projectId === transport.projectId) transportAudio.prerender(doc);
+      if (projectId === transport.projectId) transportAudio.reconcile(doc, transport.state === 'playing' || transport.state === 'recording', transportPositionNow);
     });
   }
   pendingProjectChanges.set(projectId, origin);
@@ -600,6 +600,9 @@ app.post('/api/playback-service/stop', async (req, res) => {
   res.json(playbackService.status());
 });
 
+// Live service status for every GUI while it runs (position, loop count, audio state).
+setInterval(() => { if (playbackService.isRunning) broadcast({ type: 'playback_service', ...playbackService.status() }); }, 1000);
+
 app.get('/api/playback-service/status', (req, res) => {
   res.json(playbackService.status());
 });
@@ -639,7 +642,15 @@ app.put('/api/projects/:id/audio-output', async (req, res) => {
       if (!device) return res.status(400).json({ error: `device "${deviceId}" not found — it may have been unplugged; refresh the device list` });
       if (device.managedBy) return res.status(400).json({ error: `${deviceId} is managed by ${device.managedBy}; opening it directly would cut off desktop audio. Choose the shared "System sound server" output instead.` });
       if (device.channels === null) return res.status(400).json({ error: `could not determine ${deviceId}'s channel count — it may be busy or unsupported` });
+      const fromBrowser = !doc.audioOutput;
       store.setAudioOutput(doc, { deviceId, channelCount: device.channels });
+      // Moving a project from "This browser" to a server output: give every
+      // unmapped track a channel (1, 2, … wrapping) so it's audible straight
+      // away; each can be changed in its track dialog.
+      if (fromBrowser) {
+        (doc.audioTracks || []).filter((t) => typeof t.outputChannel !== 'number')
+          .forEach((t, i) => { t.outputChannel = (i % device.channels) + 1; });
+      }
     }
     store.saveProject(doc);
     res.json({ audioOutput: doc.audioOutput, audioTracks: doc.audioTracks });
@@ -769,7 +780,7 @@ function handleIncomingMidiCc(msg) {
   // Stopped/paused: a bound fader drives its hardware target directly (the
   // serial ticker only runs while playing, so otherwise nothing at all
   // reached the motors). Found with tools/virtual-esp32.js.
-  if (transport.state !== 'playing' && transport.state !== 'recording') driveIdleHardware(msg);
+  if (transport.state !== 'playing' && transport.state !== 'recording' && !playbackService.isRunning) driveIdleHardware(msg);
 
   if (learnArmed) {
     const doc = store.loadProject(learnArmed.projectId);
@@ -1070,6 +1081,10 @@ function startSerialTicker() {
 
     const doc = currentDoc();
     if (!doc || !serialLink.isOpen) return;
+    // While the playback service runs it owns the hardware: a GUI playing at
+    // the same time previews in the browser only, so the motors don't get
+    // two competing streams.
+    if (playbackService.isRunning) return;
     // group by node id so one move command carries both axes per spec —
     // shared with the headless loop-playback service, see computeMoveCommands.
     // Live-recording override: any track currently in transport.activeRecorders

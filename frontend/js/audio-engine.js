@@ -220,5 +220,6 @@ const AudioEngine = (() => {
     ensureCtx, loadClip, setClipStartTime, unloadClip, unloadTrack, getClipBuffer, longestDuration,
     currentPosition, play, pause, stop, gotoPosition,
     get isPlaying() { return playing; },
+    get isMuted() { return muted; },
   };
 })();

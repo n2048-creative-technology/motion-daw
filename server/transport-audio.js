@@ -32,6 +32,7 @@
  * starts mid-play).
  */
 
+const fs = require('fs');
 const { AudioPlayer } = require('./audio-player');
 
 const DRIFT_TOLERANCE_SEC = 0.15;
@@ -83,7 +84,8 @@ class TransportAudio {
   async ensureRendered(doc) {
     if (!doc || !doc.audioOutput) return false;
     const sig = mixSignature(doc);
-    if (this.signature === sig && this.player.renderPath) return true;
+    // Re-render if the cached file was removed (e.g. /tmp cleanup).
+    if (this.signature === sig && this.player.renderPath && fs.existsSync(this.player.renderPath)) return true;
     if (this.rendering && this.rendering.sig === sig) return this.rendering.promise;
     const promise = (async () => {
       try {
@@ -99,6 +101,25 @@ class TransportAudio {
     })();
     this.rendering = { sig, promise };
     return promise;
+  }
+
+  /** Called whenever the current project's document changes. The project's
+   * audio output decides where sound plays: no output = "This browser"
+   * (each GUI plays its own mono mix, the host stays silent); an output =
+   * the host plays per-channel. Switching while the transport runs takes
+   * effect immediately. */
+  reconcile(doc, playing, positionNow) {
+    const dev = doc && doc.audioOutput ? doc.audioOutput.deviceId : null;
+    const changed = dev !== this.lastDeviceId;
+    this.lastDeviceId = dev;
+    if (!dev) {
+      if (changed) { this.error = null; this.stop().catch(() => {}); }
+      return;
+    }
+    // A new output, or the mix changed (channel mapping, clips) while the
+    // host is playing: re-render and rejoin at the current position.
+    if (playing && (changed || mixSignature(doc) !== this.signature)) { this.play(doc, positionNow).catch(() => {}); return; }
+    this.prerender(doc);
   }
 
   /** Background pre-render; safe to call often. */
@@ -118,7 +139,8 @@ class TransportAudio {
     this.error = null;
     if (!this.enabled) return;
     if (!doc || !doc.audioOutput) {
-      this.error = 'no host audio output selected (Service → Audio output)';
+      // "This browser" mode: the GUIs play the audio, the host stays silent.
+      if (this.player.isPlaying) await this.player.stop();
       this._emit();
       return;
     }

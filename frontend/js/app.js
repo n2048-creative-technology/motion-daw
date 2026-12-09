@@ -299,7 +299,7 @@
       el('btnDeleteProject').disabled = false;
       el('btnExportProject').disabled = false;
       await refreshSnapshotStatus();
-      el('audioOutputDeviceSelect').value = (project.audioOutput && project.audioOutput.deviceId) || '';
+      applyAudioMode();
       followServerTransport();
       try {
         localStorage.setItem(LAST_OPEN_PROJECT_KEY, id);
@@ -508,6 +508,7 @@
     }
     project = null;
     pendingRemoteDoc = null;
+    applyAudioMode();
     el('projectSelect').value = '';
     el('currentProjectLabel').textContent = '';
     el('projectStatus').textContent = statusText;
@@ -1477,39 +1478,63 @@
   // to map tracks to real available audio channels, so the service can
   // run the project with all the correct mappings for the motors, as
   // well as the audio") ----
+  // Both audio-output dropdowns (Service dialog + transport bar) show the same
+  // list and the same project setting. The first entry, "This browser", is
+  // stored as audioOutput = null (the default for a new project).
+  const AUDIO_SELECTS = ['audioOutputDeviceSelect', 'audioModeSelect'];
+  const BROWSER_OPTION = '<option value="">This browser — mono mix</option>';
   async function refreshAudioOutputDeviceList() {
-    const sel = el('audioOutputDeviceSelect');
+    let html;
     try {
       const devices = await Api.listAudioOutputDevices();
-      const current = project ? (project.audioOutput && project.audioOutput.deviceId) : sel.value;
-      sel.innerHTML = '<option value="">— none selected —</option>' +
+      html = BROWSER_OPTION +
         devices.map((d) => d.managedBy
           // Owned by the desktop sound server: listed so it's not a mystery
           // where the card went, but not selectable (server refuses it too).
           ? `<option value="${d.id}" disabled>${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, in use by ${escapeHtml(d.managedBy)})</option>`
-          : `<option value="${d.id}">${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, ${d.channels === null ? '? ch' : d.channels + 'ch'})</option>`).join('');
-      sel.value = current || '';
-      // A device that disappeared since the project was last saved
-      // (unplugged) won't match any <option> — value silently resets
-      // to "" in that case, which is the correct "can't play, nothing
-      // selected" fallback rather than pretending it's still mapped.
+          : d.id.startsWith('pulse-sink:')
+            ? `<option value="${escapeHtml(d.id)}">Sound server — ${escapeHtml(d.deviceName)} (${d.channels === null ? '? ch' : d.channels + 'ch'})</option>`
+            : `<option value="${escapeHtml(d.id)}">${escapeHtml(d.cardName)} — ${escapeHtml(d.deviceName)} (${d.id}, ${d.channels === null ? '? ch' : d.channels + 'ch'})</option>`).join('');
     } catch (e) {
-      sel.innerHTML = '<option value="">(failed to list devices)</option>';
+      html = BROWSER_OPTION + '<option value="" disabled>(failed to list server outputs)</option>';
     }
+    for (const id of AUDIO_SELECTS) el(id).innerHTML = html;
+    applyAudioMode();
   }
 
-  async function setProjectAudioOutput() {
+  // Shows the project's audio output in both dropdowns and routes the sound:
+  // "This browser" → this GUI plays the mono mix; a server output → this
+  // GUI stays silent and the server plays per channel.
+  function applyAudioMode() {
+    const out = project && project.audioOutput;
+    const dev = out ? out.deviceId : '';
+    for (const id of AUDIO_SELECTS) {
+      const sel = el(id);
+      // A saved output that's not in the list right now (unplugged, or the
+      // list isn't loaded yet) still shows as selected rather than
+      // pretending the project is set to the browser.
+      if (dev && ![...sel.options].some((o) => o.value === dev)) {
+        sel.insertAdjacentHTML('beforeend', `<option value="${escapeHtml(dev)}">${escapeHtml(dev)} (${out.channelCount}ch)</option>`);
+      }
+      sel.value = dev;
+    }
+    AudioEngine.setMuted(!!dev);
+    el('audioOutputStatus').textContent = dev
+      ? `Server output, ${out.channelCount} channels: each track plays on its assigned channel (track ✎ → Output channel). Browsers stay silent.`
+      : 'Every open GUI plays a mono mix of all tracks; the server stays silent. The playback service runs motion only.';
+  }
+
+  async function setProjectAudioOutput(e) {
     if (!project) return;
-    const deviceId = el('audioOutputDeviceSelect').value || null;
+    const deviceId = e.target.value || null;
     try {
       const result = await Api.setProjectAudioOutput(project.id, deviceId);
       project.audioOutput = result.audioOutput;
       project.audioTracks = result.audioTracks; // server may have cleared out-of-range outputChannel values on a device switch — see project-store.js's setAudioOutput()
-      el('audioOutputStatus').textContent = deviceId ? `${result.audioOutput.channelCount} channels available` : '';
-    } catch (e) {
-      alert('Failed to set audio output device: ' + e.message);
-      await refreshAudioOutputDeviceList(); // revert the dropdown to the actually-saved value
+    } catch (err) {
+      alert('Failed to set audio output: ' + err.message);
     }
+    applyAudioMode(); // both dropdowns + routing follow the saved value
   }
 
   async function startPlaybackService() {
@@ -1534,13 +1559,22 @@
 
   async function refreshPlaybackServiceStatus() {
     try {
-      const status = await Api.playbackServiceStatus();
-      el('btnPlaybackServiceStart').disabled = status.running;
-      el('btnPlaybackServiceStop').disabled = !status.running;
-      el('playbackServiceStatus').textContent = status.running
-        ? `looping "${status.projectName}" — pos ${status.position.toFixed(1)}s/${status.durationSec.toFixed(1)}s, loop #${status.loopCount}, up ${formatElapsed(status.elapsedMs)}`
-        : 'not running';
+      renderPlaybackServiceStatus(await Api.playbackServiceStatus());
     } catch (e) { /* non-fatal */ }
+  }
+  // Also fed live (1/s while running) by the server's playback_service broadcast.
+  function renderPlaybackServiceStatus(status) {
+    el('btnPlaybackServiceStart').disabled = status.running;
+    el('btnPlaybackServiceStop').disabled = !status.running;
+    const pill = el('playbackServiceStatus');
+    if (!status.running) {
+      pill.textContent = 'not running';
+      pill.title = '';
+      return;
+    }
+    const audio = status.audioError ? ` — ⚠ ${status.audioError}` : status.audioOutput ? ' — ♪ audio' : ' — motion only (audio is set to This browser)';
+    pill.textContent = `looping "${status.projectName}" — pos ${status.position.toFixed(1)}s/${status.durationSec.toFixed(1)}s, loop #${status.loopCount}, up ${formatElapsed(status.elapsedMs)}${audio}`;
+    pill.title = status.audioError || '';
   }
 
   async function toggleSerialConnect() {
@@ -1667,19 +1701,8 @@
     el('btnStop').addEventListener('click', stop);
     el('btnRecord').addEventListener('click', toggleRecord);
     el('mixerToggle').addEventListener('change', (e) => Mixer.setVisible(e.target.checked));
-    // Browser audio: per device, remembered across reloads.
-    const browserAudioOn = localStorage.getItem('browserAudio') !== 'off';
-    el('browserAudioToggle').checked = browserAudioOn;
-    AudioEngine.setMuted(!browserAudioOn);
-    el('browserAudioToggle').addEventListener('change', (e) => {
-      localStorage.setItem('browserAudio', e.target.checked ? 'on' : 'off');
-      AudioEngine.setMuted(!e.target.checked);
-    });
-    // Host audio: server-side and shared; the checkbox mirrors the server's
-    // state via the 'host_audio' broadcast (sent on connect and on change).
-    el('hostAudioToggle').addEventListener('change', (e) => {
-      Ws.send({ type: 'set_host_audio', enabled: e.target.checked });
-    });
+    // Where the sound plays is the project's audio output (see applyAudioMode).
+    el('audioModeSelect').addEventListener('change', setProjectAudioOutput);
 
     el('punchInInput').addEventListener('change', applyPunchFieldsToTimeline);
     el('punchOutInput').addEventListener('change', applyPunchFieldsToTimeline);
@@ -1780,7 +1803,7 @@
         AudioEngine.setClipStartTime(msg.clipId, msg.startTime);
       }
     });
-    Ws.on('playback_service', () => { refreshPlaybackServiceStatus(); });
+    Ws.on('playback_service', (msg) => renderPlaybackServiceStatus(msg));
     Ws.on('serial_open', () => { refreshSerialStatusUi().catch(() => {}); });
     Ws.on('serial_close', () => { refreshSerialStatusUi().catch(() => {}); });
     // Hold remote doc updates while a pointer gesture is in progress here,
@@ -1795,7 +1818,6 @@
     Api.onIdle = flushRemoteProject;
     el('prerollInput').addEventListener('change', () => sendPunch(Timeline.getPunchRange()));
     Ws.on('host_audio', (msg) => {
-      el('hostAudioToggle').checked = !!msg.enabled;
       const status = el('hostAudioStatus');
       status.textContent = msg.error ? '⚠' : (msg.playing ? '♪' : '');
       status.title = msg.error || (msg.playing ? 'playing on host' : '');
@@ -2170,7 +2192,7 @@
       if (!isRunning(transportState.state)) refreshMixerFromCurves(transportState.position || 0);
       el('currentProjectLabel').textContent = `Project: ${project.name}`;
       el('projectStatus').textContent = `loaded: ${project.name}`;
-      el('audioOutputDeviceSelect').value = (project.audioOutput && project.audioOutput.deviceId) || '';
+      applyAudioMode();
       updateAddMotionTrackButton();
       for (const t of project.motionTracks) Timeline.refreshTrackEditModal(t.id);
     } finally {
@@ -2216,6 +2238,7 @@
       console.error('failed to auto-reopen last project', e);
     }
     initDone = true;
+    refreshAudioOutputDeviceList(); // the transport bar's audio dropdown needs the list too
     // BUG FIX: the "Run on device" playback-service panel's project
     // dropdown (#playbackServiceProjectSelect) was wired up with a
     // populate function (refreshPlaybackServiceProjectList(), defined
@@ -2240,7 +2263,7 @@
   // window.__replaceAudioTrackId precedent of a narrow, explicitly-named
   // debug global rather than exposing the whole module. Never written
   // to by this module itself, never read by any production code path.
-  window.__debugGetState = () => ({ project, transportState });
+  window.__debugGetState = () => ({ project, transportState, browserAudioMuted: AudioEngine.isMuted });
 
   window.addEventListener('DOMContentLoaded', init);
 })();

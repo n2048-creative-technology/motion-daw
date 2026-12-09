@@ -49,14 +49,22 @@ editing/monitoring.
   headless installation service mixes and plays every mapped track
   through the actual hardware, synced to the motion loop — not just
   audio-through-the-browser.
-- **Host audio while editing** — pressing Play in the GUI also plays
-  the project on the host computer (same output + channel mapping as
-  the service), following play/pause/seek, so the sound comes from the
-  installation's speakers alongside the motors even when the GUI runs
-  on an iPad. Transport-bar toggles: **Host audio** (shared by every
-  client; skipped while the playback service is running) and
-  **Browser audio** (per device — mute the iPad, or the host's own
-  tab to avoid hearing it twice).
+- **Where the sound plays (🔊)** — one project setting, shared by every
+  GUI, chosen in the transport bar's 🔊 dropdown (in the ☰ menu on a
+  phone) or under Service → Audio output; both show the same list:
+  - **This browser — mono mix** (first entry, the default for a new
+    project): every open GUI plays a mono mix of all tracks itself and
+    the server stays silent. Use this when the GUI runs on a remote
+    device. The playback service runs motion only.
+  - **A server output** (sound-server sink or `hw:` device): pressing
+    Play plays the project on the server's sound card, each track on its
+    assigned channel (track ✎ → Output channel), following
+    play/pause/seek, and the browsers stay silent. Switching a project
+    to a server output gives unmapped tracks channels 1, 2, … (wrapping)
+    so nothing is silently unmapped; new tracks get the next channel.
+    Changing the output or a channel mid-play re-renders and rejoins at
+    the current position. While the playback service runs it owns the
+    output (and the motors).
 - **Project save/load, snapshots + revert, export/import** as a
   single self-contained bundle (JSON + every audio file).
 - **Responsive**: laptop, iPad, and phone (portrait/landscape, with a
@@ -236,7 +244,13 @@ The authoring GUI still works completely normally while this is
 running — opening a browser to `http://<the-pi>:7890` lets you edit
 other projects, pick a different one to loop live (Service modal →
 Stop, pick another project, Start), or just watch the installation's
-live transport position, same as always.
+live transport position, same as always. The ⚙ Service status updates
+live in every GUI (position, loop count, and the audio state, with
+the reason if the audio output fails). While the service runs it owns
+the motors and the audio output: pressing Play in a GUI then previews
+in the browser only, so the motors never get two competing streams.
+The service pads the audio mix to the loop length (automation may run
+past the end of the audio) so sound and motion loop together.
 
 **Audio output and desktop sound servers:** the service plays audio
 by opening an ALSA `hw:C,D` device exclusively. On a machine that also
@@ -244,8 +258,10 @@ runs PipeWire/PulseAudio (any desktop session), that would make the
 sound server lose its output for every other app, including the
 browser tab, which then plays silently. So any `hw:` device on a card
 a sound server owns is shown as "in use by pipewire" and can't be
-selected; pick **System sound server — PipeWire default output
-(shared)** instead (channels = the default sink's, usually 2). A
+selected. Pick a **Sound server** output instead: every PipeWire/Pulse
+sink is listed (e.g. "Built-in Audio Analog Stereo", HDMI or USB
+interfaces with their real channel counts), plus **PipeWire default
+output**, which follows whatever the desktop's default is. A
 headless Pi with no sound server lists and uses `hw:` devices directly,
 as before. If desktop audio has already vanished (only a virtual sink
 like "GNOME Network Displays" left), `systemctl --user restart

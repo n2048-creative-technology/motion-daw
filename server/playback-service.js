@@ -74,7 +74,8 @@ class PlaybackService {
       loopCount: this.loopCount,
       elapsedMs: this.startedAtMs ? performance.now() - this.startedAtMs : 0,
       audioPlaying: this.audioPlayer.isPlaying,
-      audioError: this.audioError,
+      audioOutput: this.doc && this.doc.audioOutput ? this.doc.audioOutput.deviceId : null,
+      audioError: this.audioError || (this.isRunning && this.doc && this.doc.audioOutput && !this.audioPlayer.isPlaying ? (this.audioPlayer.lastError || 'audio is not playing') : null),
     };
   }
 
@@ -119,7 +120,10 @@ class PlaybackService {
     let audioDurationSec = 0;
     if (doc.audioOutput) {
       try {
-        const { durationSec } = await this.audioPlayer.render(doc);
+        // Pad the mix to the motion's length too, so the audio file loops at
+        // exactly the same period as the motion (they used to drift apart by
+        // the difference every loop when automation ran past the audio).
+        const { durationSec } = await this.audioPlayer.render(doc, { minDurationSec: PlaybackService.computeDuration(doc, 0) });
         audioDurationSec = durationSec;
       } catch (e) {
         this.audioError = `audio render failed: ${e.message}`;
@@ -129,10 +133,9 @@ class PlaybackService {
     this.durationSec = PlaybackService.computeDuration(doc, audioDurationSec);
     this.position = 0;
     this.loopCount = 0;
-    this.startedAtMs = performance.now();
-    this.lastTickAtMs = performance.now();
-    this.interval = setInterval(() => this._tick(), TICK_MS);
 
+    // Start the audio first, then the motion clock, so spawning the audio
+    // process doesn't put the motion ahead of the sound.
     if (doc.audioOutput && !this.audioError) {
       try {
         await this.audioPlayer.start(doc.audioOutput.deviceId, 0);
@@ -140,6 +143,9 @@ class PlaybackService {
         this.audioError = `audio playback failed to start: ${e.message}`;
       }
     }
+    this.startedAtMs = performance.now();
+    this.lastTickAtMs = performance.now();
+    this.interval = setInterval(() => this._tick(), TICK_MS);
   }
 
   async stop() {
