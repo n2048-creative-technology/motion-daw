@@ -1939,6 +1939,20 @@ const Timeline = (() => {
     canvas.addEventListener('touchcancel', () => { dragState = null; pendingAdd = null; });
   }
 
+  // Same as ticking a track head's Rec / Enabled box, for callers that
+  // have no checkbox to click (MIDI Map: the head may be collapsed, which
+  // hides the boxes). field: 'armed' or 'muted'. Returns the track.
+  function setTrackFlag(trackId, field, value) {
+    const track = project && project.motionTracks.find((t) => t.id === trackId);
+    if (!track || (field !== 'armed' && field !== 'muted')) return null;
+    track[field] = !!value;
+    Ws.send({ type: 'set_track_flags', trackId: track.id, [field]: track[field] });
+    onChange('motion', track.id, { [field]: track[field] });
+    render();
+    refreshTrackEditModal(track.id);
+    return track;
+  }
+
   function openPointEditor(track, point, canvas) {
     // "Some modals are still not centered, the modal to edit automation
     // points is one of them" -- this used to manually position itself
@@ -2511,7 +2525,7 @@ const Timeline = (() => {
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
     isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPointer, previewMarkerMove, openAddMarkerDialog,
-    previewClipMove, previewMotionPoints,
+    previewClipMove, previewMotionPoints, setTrackFlag,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };
 })();

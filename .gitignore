@@ -10,3 +10,4 @@ certs/*.crt
 .scratch-rt/
 projects/serial.json
 projects/service.json
+projects/controller-map.json

@@ -351,13 +351,13 @@
   </div>
 
   <div id="transportBar">
-    <button id="btnGotoStart" title="Go to start">⏮</button>
-    <button id="btnPlay" title="Play">▶</button>
-    <button id="btnPause" title="Pause">⏸</button>
-    <button id="btnStop" title="Stop">⏹</button>
-    <button id="btnRecord" title="Arm record">⏺</button>
-    <button id="btnGotoEnd" title="Go to end">⏭</button>
-    <span id="timeDisplay">00:00.000</span>
+    <button id="btnGotoStart" title="Go to start" data-midi-target="transport.start">⏮</button>
+    <button id="btnPlay" title="Play" data-midi-target="transport.play">▶</button>
+    <button id="btnPause" title="Pause" data-midi-target="transport.pause">⏸</button>
+    <button id="btnStop" title="Stop" data-midi-target="transport.stop">⏹</button>
+    <button id="btnRecord" title="Arm record" data-midi-target="transport.record">⏺</button>
+    <button id="btnGotoEnd" title="Go to end" data-midi-target="transport.end">⏭</button>
+    <span id="timeDisplay" data-midi-target="jog.wheel">00:00.000</span>
     <span id="transportState" class="status-text">stopped</span>
 
     <!-- "Everything other than the tracks and transport buttons should
@@ -408,6 +408,7 @@
            (server/transport-audio.js) and the browsers stay silent. -->
       <label class="audio-mode" title="Where the sound plays. This browser: each open GUI plays a mono mix of all tracks (use this from a remote device). A server output: the server's sound card plays each track on its assigned channel; browsers stay silent. Same setting as Service → Audio output.">🔊 <select id="audioModeSelect" style="max-width:230px"><option value="">This browser — mono mix</option></select> <span id="hostAudioStatus" class="status-text"></span></label>
       <span class="spacer"></span>
+      <button id="btnMidiMap" title="MIDI Map: click a control, then move or press a control on your MIDI controller to link them (transport, jog, track faders, Enabled, Rec)">🎛 MIDI Map</button>
       <button id="btnShortcuts" title="Keyboard shortcuts reference">⌨ Shortcuts</button>
       <label><input type="checkbox" id="mixerToggle" checked /> Mixer</label>
     </div>
@@ -503,6 +504,10 @@
 
   <div id="mixerPanel" class="mixer-panel"></div>
 
+  <!-- MIDI Map panel (midi-map.js): every mappable target and its MIDI
+       control, shown while map mode is on. -->
+  <div id="midiMapPanel" hidden></div>
+
   <!-- Hidden file inputs for audio load/replace. "Allow add audio clips
        as wav or mp3" — accept both; the server itself has never
        restricted upload file type (no fileFilter on its multer config,
@@ -555,6 +560,7 @@
   <script src="js/midi.js"></script>
   <script src="js/timeline.js"></script>
   <script src="js/mixer.js"></script>
+  <script src="js/midi-map.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -52,6 +52,14 @@ editing/monitoring.
   new automation in real time, tape-style (only the span actually
   played over gets replaced). Works identically with an on-screen
   touch/mouse fader, no hardware required.
+- **MIDI Map** — link controller knobs, faders and buttons to the
+  transport (play/stop, play, pause, stop, record, start, end), a jog
+  knob or jog buttons, and each motion track's fader, Enabled and Rec.
+  Press **🎛 MIDI Map**, click a control (or its row in the panel),
+  then move or press the control on the controller; badges show what's
+  linked. Transport and track switches are saved in
+  `projects/controller-map.json`, so they work in every project; a
+  fader is the track's own MIDI binding.
 - **Punch-in/out recording** with adjustable pre-roll.
 - **Hardware output** — motion tracks assigned to a node/axis on the
   real ESP32 rig, driven live over serial during playback. The track

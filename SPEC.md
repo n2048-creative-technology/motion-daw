@@ -196,6 +196,37 @@ everything else works over plain HTTP.
 - **All modals** must remain fully on-screen and internally scrollable
   at the smallest realistic phone-landscape height (~320-375px tall).
 
+### 6.4 MIDI controller (MIDI Map)
+
+- **🎛 MIDI Map** (transport bar) turns map mode on: mappable controls
+  get a dashed outline and a badge naming their MIDI control
+  (`Note 36`, `CC 19`, `… chN` off channel 1), and a panel lists every
+  target. Clicking a control (or its panel row) selects it instead of
+  operating it; the next knob/fader/button moved on the controller is
+  linked to it. Delete/Backspace or the row's × clears it; Esc or
+  **Done** leaves map mode. The panel offers **Enable MIDI** when this
+  browser hasn't requested MIDI access yet.
+- **Targets**: Play / Stop (toggle), Play, Pause, Stop, Record (arm),
+  Go to start, Go to end; Jog knob/wheel (also the time display), Jog
+  back, Jog forward; per motion track: Fader, Enabled, Rec. ("Enabled"
+  is the inverse of `muted`; audio tracks have no mute.)
+- **Behaviour**: buttons act on press (note-on, or a CC rising past
+  64), never on release; Enabled/Rec toggle per press. The jog knob
+  moves the playhead 0.1 s per step and works with absolute knobs and
+  both kinds of endless encoder (two's complement and offset-64),
+  detected from the values seen; jog buttons move 0.5 s, like the
+  arrow keys. Faders and the jog knob only accept CC (a note is
+  refused with a message).
+- **One control, one target**: learning a control already in use moves
+  it, with a "moved from …" notice.
+- **Storage**: a fader is the track's `midiBinding` (in the project,
+  used by recording, handled server-side as before). Everything else is
+  in `<projects>/controller-map.json` (`GET`/`PUT /api/controller-map`,
+  broadcast as `controller_map`), so one controller setup works in
+  every project. Mappings act in the browser the controller is plugged
+  into, through the same functions as the on-screen controls.
+- MIDI notes are read only for MIDI Map; recording still uses CC.
+
 ## 7. Use-case scenarios (end-to-end)
 
 ### UC-1: First-time setup on a new device

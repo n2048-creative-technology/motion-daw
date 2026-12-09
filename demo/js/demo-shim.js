@@ -89,6 +89,15 @@
 
     try {
       if (path === '/api/limits') return jsonResponse({ motionTrackLimit: 16 });
+      // MIDI Map: kept in this browser only (no server behind the demo).
+      if (path === '/api/controller-map') {
+        if (method === 'PUT') {
+          localStorage.setItem('demoControllerMap', JSON.stringify(body || { mappings: {} }));
+          return jsonResponse(body || { mappings: {} });
+        }
+        try { return jsonResponse(JSON.parse(localStorage.getItem('demoControllerMap')) || { mappings: {} }); }
+        catch (e) { return jsonResponse({ mappings: {} }); }
+      }
       if (path === '/api/projects' && method === 'GET') {
         return jsonResponse([{ id: doc.id, name: doc.name }]);
       }

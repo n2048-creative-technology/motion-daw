@@ -1853,6 +1853,34 @@
       onChange: onTimelineChange,
       sendMidiCc: (msg) => Ws.send({ type: 'midi_cc', ...msg }),
     });
+    // MIDI Map (midi-map.js): MIDI controls for transport, jog and each
+    // track's fader / Enabled / Rec. Its actions are the same functions
+    // the on-screen buttons and the keyboard shortcuts call.
+    MidiMap.init({
+      getProject: () => project,
+      actions: {
+        playStop: () => ((transportState.state === 'playing' || transportState.state === 'recording') ? stop() : play()),
+        play: () => { if (transportState.state !== 'playing' && transportState.state !== 'recording') play(); },
+        pause,
+        stop,
+        record: toggleRecord,
+        start: gotoStart,
+        end: gotoEnd,
+        jog: nudgePlayhead,
+      },
+      setFaderBinding: (trackId, binding) => {
+        const track = project && project.motionTracks.find((t) => t.id === trackId);
+        if (!track) return;
+        track.midiBinding = binding;
+        onTimelineChange('motion', trackId, { midiBinding: binding });
+        Mixer.render(project);
+        Timeline.render();
+        Timeline.refreshTrackEditModal(trackId);
+      },
+      setTrackFlag: (trackId, field, value) => Timeline.setTrackFlag(trackId, field, value),
+      enableMidi: enableWebMidi,
+    });
+    Ws.on('controller_map', (msg) => MidiMap.setMap(msg.map));
 
     el('btnSerialRefresh').addEventListener('click', refreshSerialPorts);
     el('btnSerialConnect').addEventListener('click', toggleSerialConnect);

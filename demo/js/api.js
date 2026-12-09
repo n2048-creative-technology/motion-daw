@@ -174,6 +174,10 @@ const Api = {
   startPlaybackService(projectId) { return this._json('/api/playback-service/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projectId }) }); },
   stopPlaybackService() { return this._json('/api/playback-service/stop', { method: 'POST' }); },
   playbackServiceStatus() { return this._json('/api/playback-service/status'); },
+  getControllerMap() { return this._json('/api/controller-map'); },
+  putControllerMap(map) {
+    return this._json('/api/controller-map', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(map) });
+  },
 
   // "The server side should identify the available audio output
   // hardware, and allow the user to map tracks to real available audio

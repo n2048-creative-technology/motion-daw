@@ -25,7 +25,7 @@
 const WebMidi = (() => {
   let access = null;
   const openInputs = new Map(); // name -> MIDIInput
-  const listeners = { cc: [], devicechange: [] };
+  const listeners = { cc: [], message: [], devicechange: [] };
 
   async function request() {
     if (!navigator.requestMIDIAccess) {
@@ -83,6 +83,13 @@ const WebMidi = (() => {
       const value = data[2];
       const msg = { device: deviceName, channel, controller, value, t: performance.now() };
       listeners.cc.forEach((fn) => fn(msg));
+      listeners.message.forEach((fn) => fn({ device: deviceName, channel, kind: 'cc', number: controller, value }));
+    } else if (type === 0x90 || type === 0x80) {
+      // Note on/off: many controllers' buttons and pads send notes, not
+      // CCs. Only MIDI Map (midi-map.js) uses these; a note-off, or a
+      // note-on with velocity 0, arrives as value 0.
+      const value = type === 0x90 ? data[2] : 0;
+      listeners.message.forEach((fn) => fn({ device: deviceName, channel, kind: 'note', number: data[1], value }));
     }
   }
 
@@ -91,11 +98,15 @@ const WebMidi = (() => {
   }
 
   function onCc(fn) { listeners.cc.push(fn); }
+  // Every CC and note as {device, channel, kind: 'cc'|'note', number, value}.
+  function onMessage(fn) { listeners.message.push(fn); }
   function onDeviceChange(fn) { listeners.devicechange.push(fn); }
   function fireDeviceChange() { listeners.devicechange.forEach((fn) => fn(listInputNames())); }
 
   function isSupported() { return !!navigator.requestMIDIAccess; }
   function isSecureContext() { return window.isSecureContext; }
 
-  return { request, listInputNames, onCc, onDeviceChange, isSupported, isSecureContext };
+  function isEnabled() { return !!access; }
+
+  return { request, listInputNames, onCc, onMessage, onDeviceChange, isSupported, isSecureContext, isEnabled };
 })();

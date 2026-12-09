@@ -644,6 +644,39 @@ function loadServiceState() {
   try { return JSON.parse(fs.readFileSync(SERVICE_STATE_FILE, 'utf8')); } catch (e) { return null; }
 }
 
+// MIDI controller map: which MIDI control drives which GUI control
+// (transport, jog, per-track Enabled/Rec). Kept in one file next to
+// service.json instead of in a project, so a controller set up once works
+// in every project. Faders are not in here: a fader is a motion track's
+// own `midiBinding`, which recording needs and which lives in the project.
+// Shape: { mappings: { "<target id>": {device, channel, kind:'cc'|'note', number} } }
+const CONTROLLER_MAP_FILE = path.join(path.dirname(store.DATA_DIR), 'controller-map.json');
+function loadControllerMap() {
+  try {
+    const m = JSON.parse(fs.readFileSync(CONTROLLER_MAP_FILE, 'utf8'));
+    return { mappings: (m && typeof m.mappings === 'object' && m.mappings) || {} };
+  } catch (e) { return { mappings: {} }; }
+}
+app.get('/api/controller-map', (req, res) => res.json(loadControllerMap()));
+app.put('/api/controller-map', (req, res) => {
+  const mappings = {};
+  const src = (req.body && req.body.mappings) || {};
+  for (const [target, b] of Object.entries(src)) {
+    if (!b || typeof b !== 'object') continue;
+    if (typeof b.device !== 'string' || !Number.isInteger(b.channel) || !Number.isInteger(b.number)) continue;
+    if (b.kind !== 'cc' && b.kind !== 'note') continue;
+    mappings[String(target)] = { device: b.device, channel: b.channel, kind: b.kind, number: b.number };
+  }
+  const map = { mappings };
+  try {
+    fs.writeFileSync(CONTROLLER_MAP_FILE, JSON.stringify(map, null, 2));
+  } catch (e) {
+    return res.status(500).json({ error: 'could not save controller-map.json: ' + e.message });
+  }
+  broadcast({ type: 'controller_map', map });
+  res.json(map);
+});
+
 app.post('/api/playback-service/start', async (req, res) => {
   try {
     const doc = store.loadProject(req.body.projectId);

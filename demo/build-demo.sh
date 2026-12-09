@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."  # repo root (web-daw/)
 
 cp frontend/index.html demo/index.html
 cp frontend/css/style.css demo/css/style.css
-for f in api.js ws.js audio-engine.js waveform.js midi.js timeline.js mixer.js app.js; do
+for f in api.js ws.js audio-engine.js waveform.js midi.js timeline.js mixer.js midi-map.js app.js; do
   cp "frontend/js/$f" "demo/js/$f"
 done
 
