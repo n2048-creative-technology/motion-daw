@@ -794,7 +794,7 @@ const Timeline = (() => {
         const canvas = marqueeDrag.pendingAddCanvas;
         const t = Math.max(0, xToTime(marqueeDrag.pendingAddX));
         const v = yToValue(marqueeDrag.pendingAddY, track, canvas.height);
-        const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'ease' };
+        const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: newPointInterp(track) };
         track.curve.points.push(point);
         track.curve.points.sort((a, b) => a.t - b.t);
         drawMotionCurve(canvas, track);
@@ -861,7 +861,7 @@ const Timeline = (() => {
           const canvas = marqueeDrag.pendingAddCanvas;
           const t = Math.max(0, xToTime(marqueeDrag.pendingAddX));
           const v = yToValue(marqueeDrag.pendingAddY, track, canvas.height);
-          const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'ease' };
+          const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: newPointInterp(track) };
           track.curve.points.push(point);
           track.curve.points.sort((a, b) => a.t - b.t);
           drawMotionCurve(canvas, track);
@@ -1519,7 +1519,16 @@ const Timeline = (() => {
   }
   function yToValue(y, track, height) {
     const frac = 1 - y / height;
+    // Relay track: on/off only — the upper half of the lane is 1, the lower 0.
+    if (isRelayTrack(track)) return frac >= 0.5 ? 1 : 0;
     return track.min + frac * (track.max - track.min);
+  }
+  function isRelayTrack(track) {
+    return !!(track && track.hardwareTarget && track.hardwareTarget.axis === 'relay');
+  }
+  // A relay switches at a point and holds until the next one.
+  function newPointInterp(track) {
+    return isRelayTrack(track) ? 'step' : (track.curve.defaultInterp || 'ease');
   }
 
   function drawMotionCurve(canvas, track) {
@@ -1831,13 +1840,17 @@ const Timeline = (() => {
     // click/one-modal-at-a-time all work identically here too).
     window.openModal('pointEditor');
     document.getElementById('peTime').value = point.t.toFixed(3);
-    document.getElementById('peValue').value = point.v.toFixed(2);
-    document.getElementById('peInterp').value = point.interp || 'ease';
+    const relay = isRelayTrack(track);
+    document.getElementById('peValue').value = relay ? String(point.v >= 0.5 ? 1 : 0) : point.v.toFixed(2);
+    document.getElementById('peInterp').value = relay ? 'step' : (point.interp || 'ease');
+    // Relay: 0 (off) or 1 (on), always held to the next point.
+    document.getElementById('peInterp').disabled = relay;
 
     document.getElementById('peApply').onclick = () => {
       point.t = Number(document.getElementById('peTime').value);
       point.v = Number(document.getElementById('peValue').value);
       point.interp = document.getElementById('peInterp').value;
+      if (relay) { point.v = point.v >= 0.5 ? 1 : 0; point.interp = 'step'; }
       track.curve.points.sort((a, b) => a.t - b.t);
       onChange('motion-point-update', track.id, point);
       window.closeAllModals();
@@ -1940,6 +1953,9 @@ const Timeline = (() => {
     if (kind === 'motion') {
       document.getElementById('teMin').value = track.min;
       document.getElementById('teMax').value = track.max;
+      // A relay track's range is fixed at 0 (off) – 1 (on).
+      document.getElementById('teMin').disabled = isRelayTrack(track);
+      document.getElementById('teMax').disabled = isRelayTrack(track);
       const bindingText = track.midiBinding
         ? `${track.midiBinding.device} ch${track.midiBinding.channel} CC${track.midiBinding.controller}`
         : '(unbound)';
@@ -2091,6 +2107,13 @@ const Timeline = (() => {
     if (currentEditingTrackKind !== 'motion' || currentEditingTrackId !== trackId) return;
     const track = (project.motionTracks || []).find((t) => t.id === trackId);
     if (!track) return;
+    const minEl = document.getElementById('teMin');
+    const maxEl = document.getElementById('teMax');
+    if (minEl && maxEl) {
+      minEl.value = track.min;
+      maxEl.value = track.max;
+      minEl.disabled = maxEl.disabled = isRelayTrack(track);
+    }
     const bindingText = track.midiBinding
       ? `${track.midiBinding.device} ch${track.midiBinding.channel} CC${track.midiBinding.controller}`
       : '(unbound)';

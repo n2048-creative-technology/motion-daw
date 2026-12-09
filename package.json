@@ -11,6 +11,7 @@
     "test:protocol": "node test/protocol.test.js",
     "test:project": "node test/project-roundtrip.test.js",
     "test:midi": "node test/midi-detect.js",
+    "test:relay": "node test/relay.test.js",
     "virtual-esp32": "node tools/virtual-esp32.js"
   },
   "dependencies": {

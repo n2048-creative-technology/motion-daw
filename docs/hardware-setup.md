@@ -128,8 +128,10 @@ and **Axis**:
   for a Node that isn't powered up yet. The list updates live while the
   dialog is open.
 - **Axis**: `x` = pan (D10), `y` = tilt (D3), `relay` = the light on D7.
-  The light switches on while the track's value is above the middle of its
-  Min–Max range.
+  A `relay` track is on/off: its values are 1 (on) and 0 (off), held from
+  each point to the next, and its mixer fader becomes an ON/OFF switch.
+  Assigning `relay` to a track with older data splits it at the middle of
+  its old Min–Max.
 
 **Values are sent as angles in degrees.** A motion track's value goes to
 the Node unchanged, so set the track's **Min/Max** to the range of the
@@ -202,4 +204,4 @@ not heard from.
 | Two heads move together | Two Nodes share a Node ID | Give each a unique ID in Settings → Network. |
 | After a reboot the service talks to the wrong board | `ttyACM` numbers swapped, and `AUTOSTART_SERIAL_PORT` names a `ttyACM` path | Remove the override (the project's saved by-id name follows the board), or set it to the `/dev/serial/by-id/…` path. |
 | The service log says `serial NOT connected` | The Master was never connected for this project, or it's unplugged | Connect once in 🎛 MIDI/HW with the project open; it's saved and reconnected from then on. The log shows `[serial] waiting for …` while it's unplugged. |
-| Light never switches | Track axis isn't `relay`, values never cross the middle of Min–Max, or the relay module is active-low | Check the axis and the curve. Tick **Active low** in the Node's Settings → Relay / Light. |
+| Light never switches | Track axis isn't `relay`, the track is all 0 (off), or the relay module is active-low | Check the axis and the curve. Tick **Active low** in the Node's Settings → Relay / Light. |

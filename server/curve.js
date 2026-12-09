@@ -93,7 +93,50 @@ function resampleToPoints(rawSamples, { epsilon = 0.5, defaultInterp = 'linear' 
   return simplified.map((s, i) => ({ id: `rp_${i}_${Math.round(s.t * 1000)}`, t: s.t, v: s.v, interp: defaultInterp }));
 }
 
-module.exports = { evaluateCurve, resampleToPoints, sortPoints, splicePoints, computeMoveCommands };
+// ---- Relay (on/off) tracks ----
+// A motion track whose hardwareTarget.axis is 'relay' drives a Node's
+// relay/light output, which is either on or off. Its values are exactly 0
+// (off) and 1 (on) — never fractions — and every point holds ('step') until
+// the next one, so the light switches at a point rather than halfway along
+// a ramp. normalizeRelayTrack() enforces that on every load and save.
+function isRelayTrack(track) {
+  return !!(track && track.hardwareTarget && track.hardwareTarget.axis === 'relay');
+}
+
+/** 0/1 for a relay value: anything at or past the middle of the range is on. */
+function relayBit(value, min = 0, max = 1) {
+  return value >= (min + max) / 2 ? 1 : 0;
+}
+
+/** Converts a 0-127 MIDI CC to a track's value: a fader position for an
+ * ordinary track, 0/1 for a relay track (upper half of the travel = on).
+ * `track` may be a track or a recorder ({min, max, relay}). */
+function ccToTrackValue(track, cc) {
+  if (track.relay === true || isRelayTrack(track)) return cc >= 64 ? 1 : 0;
+  return track.min + (cc / 127) * (track.max - track.min);
+}
+
+/** Makes a relay track's data on/off: range 0-1, every point 0 or 1 and
+ * 'step'. Values recorded or drawn under an older range are split at that
+ * range's middle. Returns true if anything changed. Idempotent. */
+function normalizeRelayTrack(track) {
+  if (!isRelayTrack(track)) return false;
+  let changed = false;
+  const min = Number.isFinite(track.min) ? track.min : 0;
+  const max = Number.isFinite(track.max) ? track.max : 1;
+  for (const p of (track.curve && track.curve.points) || []) {
+    const bit = relayBit(p.v, min, max);
+    if (p.v !== bit) { p.v = bit; changed = true; }
+    if (p.interp !== 'step') { p.interp = 'step'; changed = true; }
+  }
+  if (track.min !== 0 || track.max !== 1) { track.min = 0; track.max = 1; changed = true; }
+  return changed;
+}
+
+module.exports = {
+  evaluateCurve, resampleToPoints, sortPoints, splicePoints, computeMoveCommands,
+  isRelayTrack, relayBit, ccToTrackValue, normalizeRelayTrack,
+};
 
 /**
  * Shared hardware-move-command computation: evaluates every motion
@@ -125,7 +168,7 @@ function computeMoveCommands(motionTracks, t, valueOverrides) {
     const entry = byNode.get(nodeId) || { node: nodeId };
     if (track.hardwareTarget.axis === 'x') entry.x = value;
     else if (track.hardwareTarget.axis === 'y') entry.y = value;
-    else if (track.hardwareTarget.axis === 'relay') entry.relay = value > (track.min + track.max) / 2;
+    else if (track.hardwareTarget.axis === 'relay') entry.relay = relayBit(value, track.min, track.max) === 1;
     byNode.set(nodeId, entry);
   }
   return [...byNode.values()];

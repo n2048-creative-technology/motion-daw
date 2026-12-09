@@ -555,8 +555,22 @@
           Timeline.render();
           break;
         }
-        case 'motion':
-          await Api.patchMotionTrack(project.id, trackId, data);
+        case 'motion': {
+          const saved = await Api.patchMotionTrack(project.id, trackId, data);
+          if (data.hardwareTarget !== undefined && saved) {
+            // Assigning a relay output turns the track on/off: the server
+            // sets its range to 0-1 and its points to 0/1 'step' — take
+            // those back, and swap its fader for a switch (or back).
+            const track = project.motionTracks.find((t) => t.id === trackId);
+            if (track) {
+              track.min = saved.min;
+              track.max = saved.max;
+              if (saved.curve) track.curve = saved.curve;
+            }
+            Timeline.render();
+            Mixer.render(project);
+            Timeline.refreshTrackEditModal(trackId);
+          }
           if (data.name !== undefined || data.color !== undefined) {
             // keep the mixer strip's label/color in sync immediately,
             // without requiring a reload — current fader value/position
@@ -567,6 +581,7 @@
             if (track) Mixer.updateLabel(trackId, track.name, track.color);
           }
           break;
+        }
         case 'motion-delete':
           await Api.deleteMotionTrack(project.id, trackId);
           project.motionTracks = project.motionTracks.filter((t) => t.id !== trackId);
@@ -1950,7 +1965,7 @@
         if (track.midiBinding && track.midiBinding.device === msg.device &&
             track.midiBinding.channel === msg.channel && track.midiBinding.controller === msg.controller) {
           if (track.showAsFader) {
-            const v = track.min + (msg.value / 127) * (track.max - track.min);
+            const v = Mixer.ccToValue(track, msg.value);
             Mixer.setValue(track.id, v, track.min, track.max);
           }
         }
@@ -2158,7 +2173,7 @@
         const b = track.midiBinding;
         if (!b || (track.curve.points || []).length) continue;
         const cc = lastFaderCcs.find((c) => c.device === b.device && c.channel === b.channel && c.controller === b.controller);
-        if (cc) Mixer.setValue(track.id, track.min + (cc.value / 127) * (track.max - track.min), track.min, track.max);
+        if (cc) Mixer.setValue(track.id, Mixer.ccToValue(track, cc.value), track.min, track.max);
       }
     }
     el('transportState').textContent = transportState.state;

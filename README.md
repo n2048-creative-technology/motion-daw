@@ -57,6 +57,17 @@ editing/monitoring.
   x/y and light state, and which other tracks already use each one.
   Also "All nodes (broadcast)" and "Other node id…" for linking a Node
   that isn't connected yet.
+- **Relay (light) tracks are on/off** — set a track's axis to `relay`
+  and it switches the Node's light on D7. Its values are exactly 1 (on)
+  and 0 (off), held from each point to the next, and its mixer fader
+  becomes an **ON/OFF** switch (tap to flip; a hardware controller counts
+  as on in the upper half of its travel). Drawn, dragged and recorded
+  points snap to 0/1, and the server enforces it on every load and save,
+  so older relay data is split at the middle of its old Min–Max. A move
+  carrying only the relay (a Node used just as a light) gets that Node's
+  last-sent — or last-reported — angle added, because Master firmware
+  before servo-motion-controller's relay-only change rejects a move with
+  no `x`/`y`.
 - **Multichannel hardware audio output** — the server enumerates real
   ALSA audio interfaces (channel counts probed live) and each audio
   track maps to one real output channel on the selected device; the

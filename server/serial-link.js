@@ -22,7 +22,10 @@ class SerialLink extends EventEmitter {
     this.port = null;
     this.path = null;
     this._buf = '';
-    this._lastTargets = new Map(); // targetKey -> {x,y,relay} last commanded, for resend/diagnostics (UI only; Master itself handles true resend)
+    this._lastTargets = new Map(); // node -> {x,y,relay} last commanded (fills relay-only moves, see move())
+    // (node) -> {x, y} | null: where a Node actually is, from the Master's
+    // {"cmd":"list"} table — set by server/index.js.
+    this.positionOf = () => null;
   }
 
   get isOpen() {
@@ -118,6 +121,7 @@ class SerialLink extends EventEmitter {
     }
     this.port = null;
     this.path = null;
+    this._lastTargets.clear(); // another Master may be plugged in next
   }
 
   _onData(chunk) {
@@ -138,8 +142,29 @@ class SerialLink extends EventEmitter {
   }
 
   move({ node, x, y, relay }) {
+    const has = (v) => typeof v === 'number' && Number.isFinite(v);
+    // A relay-only move (a Node used just as a light, or a relay track
+    // whose x/y tracks are muted/empty): the Master firmware wants at least
+    // one axis on every move and drops one with none ("expected node+x/y").
+    // Its serial protocol says to switch a light without moving anything by
+    // re-sending the Node's current angle with the new relay value — so add
+    // the angle this server last commanded, else the Node's reported one.
+    if (typeof relay === 'boolean' && !has(x) && !has(y)) {
+      const last = this._lastTargets.get(node);
+      const pos = (last && (has(last.x) || has(last.y))) ? last : this.positionOf(node);
+      if (pos) {
+        if (has(pos.x)) x = pos.x;
+        if (has(pos.y)) y = pos.y;
+      }
+    }
     const line = protocol.encodeMove({ node, x, y, relay });
     this._write(line);
+    const prev = this._lastTargets.get(node) || {};
+    this._lastTargets.set(node, {
+      x: has(x) ? x : prev.x,
+      y: has(y) ? y : prev.y,
+      relay: typeof relay === 'boolean' ? relay : prev.relay,
+    });
     return line;
   }
 

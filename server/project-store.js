@@ -53,6 +53,7 @@
 const fs = require('fs');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
+const { normalizeRelayTrack } = require('./curve');
 
 // PROJECTS_DIR overrides the projects/ root (data/, audio/, exports/). The
 // test suite points it at a temp dir so test runs never leave projects in
@@ -222,7 +223,15 @@ function loadProject(id) {
   migrateAudioTracksToClips(doc);
   migrateAudioOutputMapping(doc);
   migrateDefaultInterp(doc);
+  normalizeRelayTracks(doc);
   return doc;
+}
+
+// Relay tracks carry on/off data only (0/1, 'step'): see normalizeRelayTrack
+// in curve.js. Run on load (older projects) and on every save (so no REST
+// path — point drag, bulk curve PUT, recording — can store a fraction).
+function normalizeRelayTracks(doc) {
+  for (const track of doc.motionTracks || []) normalizeRelayTrack(track);
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +316,7 @@ function migrateAudioTracksToClips(doc) {
 
 
 function saveProject(doc) {
+  normalizeRelayTracks(doc);
   doc.updatedAt = new Date().toISOString();
   fs.writeFileSync(projectPath(doc.id), JSON.stringify(doc, null, 2));
   // Regenerate the CSV export on EVERY save (= every autosave, since

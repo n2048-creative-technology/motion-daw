@@ -79,6 +79,20 @@ const Mixer = (() => {
   let draggingTrackId = null;
   function isDragging(trackId) { return draggingTrackId === trackId; }
 
+  // ---- Relay tracks: an on/off switch instead of a fader ----
+  // A track assigned to a Node's relay output (hardwareTarget.axis 'relay')
+  // only ever holds 0 (off) or 1 (on). Its strip is a switch: a tap/click
+  // flips it, sending CC 127 (on) or 0 (off) down the same midi_cc path a
+  // drag uses, so recording and live hardware drive treat it the same way.
+  function isRelay(track) {
+    return !!(track && track.hardwareTarget && track.hardwareTarget.axis === 'relay');
+  }
+  // A 0-127 CC as this track's value: 0/1 for a relay (upper half = on).
+  function ccToValue(track, cc) {
+    if (isRelay(track)) return cc >= 64 ? 1 : 0;
+    return track.min + (cc / 127) * (track.max - track.min);
+  }
+
   function render(project) {
     const el = panel();
     el.innerHTML = '';
@@ -95,6 +109,19 @@ const Mixer = (() => {
       strip.className = 'mixer-strip';
       strip.dataset.trackId = track.id;
       const bound = !!track.midiBinding;
+      if (isRelay(track)) {
+        strip.classList.add('relay');
+        strip.innerHTML = `
+        <div class="label" style="color:${track.color}">${escapeHtml(track.name)}</div>
+        <button type="button" class="relay-switch" style="--relay-color:${track.color}" title="Relay: tap to switch on/off" aria-pressed="false">OFF</button>
+        <div class="value-label">–</div>
+      `;
+        attachRelaySwitch(strip.querySelector('.relay-switch'), track, index);
+        el.appendChild(strip);
+        const lastShown = shown.get(track.id);
+        if (lastShown) setValue(track.id, lastShown.value, track.min, track.max);
+        return;
+      }
       strip.innerHTML = `
         <div class="label" style="color:${track.color}">${escapeHtml(track.name)}</div>
         <div class="fader-track${bound ? '' : ' unbound'}" title="${bound ? 'Drag to drive ' + escapeHtml(track.midiBinding.device) + ' ch' + track.midiBinding.channel + ' CC' + track.midiBinding.controller : 'Drag to auto-bind a virtual MIDI fader for this track'}">
@@ -107,6 +134,29 @@ const Mixer = (() => {
       el.appendChild(strip);
       const last = shown.get(track.id);
       if (last) setValue(track.id, last.value, track.min, track.max);
+    });
+  }
+
+  // Same binding rule as a fader drag: a track with no MIDI binding gets
+  // the synthetic virtual one on first use (see the header comment).
+  function ensureBindingFor(track, index) {
+    const project = hooks.getProject();
+    const liveTrack = (project && project.motionTracks.find((t) => t.id === track.id)) || track;
+    if (liveTrack.midiBinding) return { liveTrack, binding: liveTrack.midiBinding };
+    const binding = { device: VIRTUAL_DEVICE, channel: 0, controller: index };
+    liveTrack.midiBinding = binding;
+    hooks.onChange('motion', liveTrack.id, { midiBinding: binding });
+    return { liveTrack, binding };
+  }
+
+  function attachRelaySwitch(btn, track, index) {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      const { liveTrack, binding } = ensureBindingFor(track, index);
+      const last = shown.get(liveTrack.id);
+      const next = last && last.value === 1 ? 0 : 1;
+      setValue(liveTrack.id, next, 0, 1);
+      hooks.sendMidiCc({ device: binding.device, channel: binding.channel, controller: binding.controller, value: next ? 127 : 0 });
     });
   }
 
@@ -213,6 +263,16 @@ const Mixer = (() => {
     shown.set(trackId, { value, min, max });
     const strip = panel().querySelector(`.mixer-strip[data-track-id="${trackId}"]`);
     if (!strip) return;
+    if (strip.classList.contains('relay')) {
+      const on = value >= (min + max) / 2;
+      shown.set(trackId, { value: on ? 1 : 0, min: 0, max: 1 });
+      const btn = strip.querySelector('.relay-switch');
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', String(on));
+      btn.textContent = on ? 'ON' : 'OFF';
+      strip.querySelector('.value-label').textContent = on ? '1' : '0';
+      return;
+    }
     const frac = Math.max(0, Math.min(1, (value - min) / ((max - min) || 1)));
     strip.querySelector('.fader-fill').style.height = (frac * 100) + '%';
     strip.querySelector('.value-label').textContent = value.toFixed(1);
@@ -249,5 +309,5 @@ const Mixer = (() => {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;');
   }
 
-  return { init, render, setValue, setVisible, updateLabel, isDragging };
+  return { init, render, setValue, setVisible, updateLabel, isDragging, isRelay, ccToValue };
 })();

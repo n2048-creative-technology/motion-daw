@@ -38,6 +38,27 @@
       headers: { 'Content-Type': 'application/json' },
     });
   }
+  // Relay tracks are on/off (0/1, 'step'), as the real server enforces
+  // on every save — see normalizeRelayTrack/ccToTrackValue in server/curve.js.
+  function isRelayTrack(track) {
+    return !!(track && track.hardwareTarget && track.hardwareTarget.axis === 'relay');
+  }
+  function normalizeRelayTrack(track) {
+    if (!isRelayTrack(track)) return;
+    const min = Number.isFinite(track.min) ? track.min : 0;
+    const max = Number.isFinite(track.max) ? track.max : 1;
+    for (const p of track.curve.points) {
+      p.v = p.v >= (min + max) / 2 ? 1 : 0;
+      p.interp = 'step';
+    }
+    track.min = 0;
+    track.max = 1;
+  }
+  function ccToTrackValue(rec, cc) {
+    if (rec.relay) return cc >= 64 ? 1 : 0;
+    return rec.min + (cc / 127) * (rec.max - rec.min);
+  }
+
   function findMotionTrack(doc, id) {
     const t = doc.motionTracks.find((t) => t.id === id);
     if (!t) throw new Error('motion track not found');
@@ -97,6 +118,7 @@
         const point = { id: 'demo_' + Math.random().toString(36).slice(2), t: Number(body.t), v: Number(body.v), interp: body.interp || 'linear' };
         track.curve.points.push(point);
         track.curve.points.sort((a, b) => a.t - b.t);
+        normalizeRelayTrack(track);
         return jsonResponse(point);
       }
       const pointIdMatch = path.match(/^\/api\/projects\/[^/]+\/motion-tracks\/([^/]+)\/points\/([^/]+)$/);
@@ -108,6 +130,7 @@
         if (body.v !== undefined) point.v = Number(body.v);
         if (body.interp !== undefined) point.interp = body.interp;
         track.curve.points.sort((a, b) => a.t - b.t);
+        normalizeRelayTrack(track);
         return jsonResponse(point);
       }
       if (pointIdMatch && method === 'DELETE') {
@@ -119,6 +142,7 @@
       if (curveMatch && method === 'PUT') {
         const track = findMotionTrack(doc, curveMatch[1]);
         track.curve.points = (body.points || []).slice().sort((a, b) => a.t - b.t);
+        normalizeRelayTrack(track);
         return jsonResponse(track.curve);
       }
 
@@ -128,6 +152,7 @@
       if (motionTrackMatch && method === 'PATCH') {
         const track = findMotionTrack(doc, motionTrackMatch[1]);
         Object.assign(track, body);
+        normalizeRelayTrack(track);
         // Back-fill an already-active recorder's binding the MOMENT it's
         // assigned (mirrors the real server's own PATCH-time back-fill —
         // see server/index.js's comment on this) — otherwise a track
@@ -380,7 +405,7 @@
       if (doc) {
         for (const rec of t.activeRecorders.values()) {
           if (rec.samples.length === 0) continue;
-          const points = rec.samples.map((s, i) => ({ id: `demo_rp_${i}_${Math.round(s.t * 1000)}`, t: s.t, v: s.v, interp: 'linear' }));
+          const points = rec.samples.map((s, i) => ({ id: `demo_rp_${i}_${Math.round(s.t * 1000)}`, t: s.t, v: s.v, interp: rec.relay ? 'step' : 'linear' }));
           const lastSampleT = rec.samples[rec.samples.length - 1].t;
           const actualEnd = punchActive ? Math.min(Math.max(lastSampleT, rec.windowStart), t.punchOut) : lastSampleT;
           const track = doc.motionTracks.find((tr) => tr.id === rec.trackId);
@@ -429,7 +454,7 @@
               rec.windowStart = punchActive ? t.punchIn : t.position;
               const lastRaw = this._lastKnownMidi.get(this._bindingKey(rec.binding));
               if (typeof lastRaw === 'number') {
-                rec.gapFillValue = rec.min + (lastRaw / 127) * (rec.max - rec.min);
+                rec.gapFillValue = ccToTrackValue(rec, lastRaw);
               } else {
                 const track = doc && doc.motionTracks.find((tr) => tr.id === rec.trackId);
                 const fallback = track ? evaluateCurve(track.curve, rec.windowStart) : null;
@@ -470,7 +495,7 @@
               return trackIdSet ? trackIdSet.has(tr.id) : false;
             });
             for (const track of candidates) {
-              t.activeRecorders.set(track.id, { trackId: track.id, binding: track.midiBinding || null, min: track.min, max: track.max, samples: [], lastAcceptedAtMs: null, lastAcceptedValue: null, liveValue: null });
+              t.activeRecorders.set(track.id, { trackId: track.id, binding: track.midiBinding || null, min: track.min, max: track.max, relay: isRelayTrack(track), samples: [], lastAcceptedAtMs: null, lastAcceptedValue: null, liveValue: null });
             }
           }
           this._send({ type: 'armed', tracks: [...t.activeRecorders.keys()], punchIn: t.punchIn, punchOut: t.punchOut, preroll: t.preroll });
@@ -497,7 +522,7 @@
             const flags = t.trackFlags.get(rec.trackId);
             if (flags && flags.muted) continue;
             if (rec.lastAcceptedAtMs !== null && (nowMs - rec.lastAcceptedAtMs) < SAMPLE_INTERVAL_MS) continue;
-            const value = rec.min + (msg.value / 127) * (rec.max - rec.min);
+            const value = ccToTrackValue(rec, msg.value);
             if (typeof rec.lastAcceptedValue === 'number' && value === rec.lastAcceptedValue) continue;
             if (!rec.seeded) {
               rec.seeded = true;

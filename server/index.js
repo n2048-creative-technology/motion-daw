@@ -25,7 +25,7 @@ const { WebSocketServer } = require('ws');
 const { v4: uuidv4 } = require('uuid');
 
 const store = require('./project-store');
-const { evaluateCurve, splicePoints, computeMoveCommands } = require('./curve');
+const { evaluateCurve, splicePoints, computeMoveCommands, ccToTrackValue, isRelayTrack } = require('./curve');
 // NOTE: resampleToPoints is intentionally NOT imported here anymore — see
 // finalizeRecorders() below ("no simplification on finalize" reversal).
 // It's left exported from server/curve.js as unused-but-available dead code
@@ -587,6 +587,11 @@ const serialLink = new SerialLink();
 // online if its last heartbeat (~1 s apart) is under NODE_ONLINE_MS old.
 const NODE_ONLINE_MS = 5000;
 const nodeTable = new Map(); // nodeId -> {id,x,y,relay,ageMs,online}
+// A Node's actual angles, for a relay-only move (see SerialLink.move).
+serialLink.positionOf = (nodeId) => {
+  const n = nodeTable.get(nodeId);
+  return n && (typeof n.x === 'number' || typeof n.y === 'number') ? { x: n.x, y: n.y } : null;
+};
 // Is the connected board answering {"cmd":"list"} like a Master? A Node (or
 // any other device) doesn't, which is the usual sign the wrong port of two
 // identical-looking ESP32s was picked. null = connected, still waiting.
@@ -987,7 +992,7 @@ function handleIncomingMidiCc(msg) {
         // gap-fill). It used to keep the value from when Play was pressed,
         // which wrote a jump to the OLD fader position at punch-in (found
         // driving the real GUI: 158.7 -> 51.0 -> 171.5 within 43 ms).
-        if (!rec.seeded) rec.gapFillValue = rec.min + (msg.value / 127) * (rec.max - rec.min);
+        if (!rec.seeded) rec.gapFillValue = ccToTrackValue(rec, msg.value);
         continue;
       }
       // Live mute gate: checked against transport.trackFlags (in-memory,
@@ -1031,7 +1036,7 @@ function handleIncomingMidiCc(msg) {
       // fader is sampled at a fixed cadence but its final resting value
       // is never lost.
       const SAMPLE_INTERVAL_MS = 1000 / 30;
-      const value = rec.min + (msg.value / 127) * (rec.max - rec.min);
+      const value = ccToTrackValue(rec, msg.value);
       if (rec.lastAcceptedAtMs !== null && (nowMs - rec.lastAcceptedAtMs) < SAMPLE_INTERVAL_MS) {
         // TRAILING-EDGE FLUSH: don't just drop a throttled sample. Keep the
         // newest one as rec.pending and commit it once the 33ms window has
@@ -1109,11 +1114,11 @@ function sendIdleMoves(msg) {
     if (!track.hardwareTarget || track.hardwareTarget.nodeId === undefined) continue;
     const flags = transport.trackFlags.get(track.id);
     if (flags ? flags.muted : track.muted) continue;
-    const value = track.min + (msg.value / 127) * (track.max - track.min);
+    const value = ccToTrackValue(track, msg.value);
     const entry = byNode.get(track.hardwareTarget.nodeId) || { node: track.hardwareTarget.nodeId };
     if (track.hardwareTarget.axis === 'x') entry.x = value;
     else if (track.hardwareTarget.axis === 'y') entry.y = value;
-    else if (track.hardwareTarget.axis === 'relay') entry.relay = value > (track.min + track.max) / 2;
+    else if (track.hardwareTarget.axis === 'relay') entry.relay = value === 1;
     byNode.set(track.hardwareTarget.nodeId, entry);
   }
   for (const cmd of byNode.values()) {
@@ -1500,7 +1505,7 @@ function handleWsMessage(msg, ws) {
           const key = bindingKey(rec.binding);
           const lastRaw = lastKnownMidiValue.get(key);
           if (typeof lastRaw === 'number') {
-            rec.gapFillValue = rec.min + (lastRaw / 127) * (rec.max - rec.min);
+            rec.gapFillValue = ccToTrackValue(rec, lastRaw);
           } else {
             let fallback = null;
             if (doc) {
@@ -1645,6 +1650,7 @@ function handleWsMessage(msg, ws) {
             binding: track.midiBinding || null,
             min: track.min,
             max: track.max,
+            relay: isRelayTrack(track), // on/off: CCs become 0/1 (see ccToTrackValue)
             samples: [],
             lastAcceptedAtMs: null, // 30/sec capture-rate throttle state, per track per pass
             lastAcceptedValue: null, // value-based no-op filter state
@@ -1704,7 +1710,7 @@ function finalizeRecorders() {
         id: `rp_${i}_${Math.round(s.t * 1000)}`,
         t: s.t,
         v: s.v,
-        interp: 'linear',
+        interp: rec.relay ? 'step' : 'linear', // a relay switches at the sample, never ramps
       }));
       // ---- TAPE-STYLE PROGRESSIVE ERASURE (finalize side) ----
       // Supersedes the previous pass's "replace the ENTIRE nominal

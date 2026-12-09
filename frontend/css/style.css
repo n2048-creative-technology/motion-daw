@@ -478,6 +478,14 @@ button.danger:hover { background: #712828; }
 .mixer-strip .fader-fill { position: absolute; bottom: 0; left: 0; width: 100%; border-radius: 3px; }
 .mixer-strip .value-label { font-size: 10px; color: var(--text-dim); font-family: monospace; }
 .mixer-strip .binding-hint { font-size: 9px; color: var(--text-dim); text-align: center; }
+/* Relay track: an on/off switch in place of the fader (mixer.js). Same
+   height as a fader so the strips stay level. */
+.mixer-strip .relay-switch {
+  width: 48px; height: 100px; border-radius: 6px; border: 1px solid var(--border);
+  background: #0d0e11; color: var(--text-dim); font: 600 12px monospace;
+  cursor: pointer; touch-action: manipulation;
+}
+.mixer-strip .relay-switch.on { background: var(--relay-color, #4e9af1); color: #000; border-color: transparent; }
 
 /* .popover (fixed-position, manually-positioned floating panel) is now
    DEAD — both elements that used it (#pointEditor, #shortcutsPopover)
