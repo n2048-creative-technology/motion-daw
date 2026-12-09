@@ -165,10 +165,12 @@ npm install
 npm start        # node server/index.js
 ```
 
-Starts two servers: HTTP on `7890`, HTTPS (self-signed cert under
-`certs/`) on `7891`. Use the HTTPS URL if you need Web MIDI input from
-a remote browser (Chrome requires a secure context) — accept the
-self-signed certificate warning once per browser/device.
+Starts HTTP on `7890` and, when `certs/tailscale.crt` + `certs/tailscale.key`
+exist, HTTPS on `7891`. `deploy/install.sh` creates a self-signed pair there
+if there is none; a `tailscale cert` pair works too. Use the HTTPS URL if you
+need Web MIDI input from a remote browser (Chrome requires a secure
+context) — accept the self-signed certificate warning once per
+browser/device.
 
 MIDI is captured **entirely in the browser** via the Web MIDI API
 (`frontend/js/midi.js`) — the Node backend has no MIDI library or
@@ -240,44 +242,49 @@ power cut:
   saved in `projects/service.json`; a server that starts while the service
   was running resumes it, Master and audio included.
 
-What's left is starting the server itself at boot.
-
-**On a desktop or laptop (systemd user service, no root):**
+What's left is starting the server itself at boot. One script does it,
+permissions included:
 
 ```bash
 # stop a server started with npm start first (Ctrl+C), then:
-bash deploy/install-user-service.sh
-sudo loginctl enable-linger $USER   # once: start at boot, before anyone logs in
+sudo bash deploy/install.sh
 ```
 
-It restarts by itself if it crashes. Logs: `journalctl --user -u
-servo-web-daw -f`; restart: `systemctl --user restart servo-web-daw`. The
-serial port's group (`uucp`/`dialout`) only reaches the service after a
-**reboot** following the `usermod` (systemd's user manager keeps the groups
-it started with, and with lingering it survives logouts); the installer
-warns when that's still pending.
+It installs what's missing (Node.js ≥ 18, ffmpeg, alsa-utils), runs
+`npm ci`, puts the account you ran `sudo` from in the serial-port group
+(`dialout` on Raspberry Pi OS/Debian, `uucp` on Arch) and in `audio`,
+makes `projects/` writable for it, writes and enables
+`/etc/systemd/system/servo-web-daw.service`, starts it, and checks that it
+answers. The service starts at boot with nobody logged in, restarts if it
+crashes, and needs no reboot or re-login for the new groups. Run the
+script again after a `git pull`. It's safe to repeat and keeps any
+`AUTOSTART_*` override you enabled. Options: `--user NAME` (run as another
+account), `--port N`, `--dry-run`, `--uninstall`.
 
-**On a dedicated machine (system service, e.g. a Raspberry Pi behind the
-artwork):**
-
-```bash
-sudo bash deploy/install-service.sh
-sudo nano /etc/systemd/system/servo-web-daw.service   # WorkingDirectory, User
-sudo systemctl daemon-reload
-sudo systemctl enable --now servo-web-daw
-```
+**Setting up a Raspberry Pi 5 from a blank SD card**, with what each
+permission is for and how to set them by hand, is covered step by step in
+[docs/install-raspberry-pi.md](docs/install-raspberry-pi.md).
 
 `AUTOSTART_PROJECT_ID` and `AUTOSTART_SERIAL_PORT` in the unit are
 optional overrides: they force a project to loop and a port to use on
 every start, whatever was saved. Leave them out to use the saved state.
 A wrong project id or port logs an error and leaves the server working,
-so you can fix it from the GUI.
+so you can fix it from the GUI. To set one, uncomment it with `sudo
+systemctl edit --full servo-web-daw`, then `sudo systemctl restart
+servo-web-daw`.
 
 ```bash
 systemctl status servo-web-daw
 curl localhost:7890/api/playback-service/status   # "running": true
 journalctl -u servo-web-daw -f
 ```
+
+**Without root (a desktop or laptop you log in to):** `bash
+deploy/install-user-service.sh` runs it as a systemd *user* service
+instead, plus `sudo loginctl enable-linger $USER` once to start it at boot.
+Its serial group only reaches the service after a **reboot** following the
+`usermod` (systemd's user manager keeps the groups it started with). Use
+one or the other: `install.sh` disables this user service when it runs.
 
 The authoring GUI still works completely normally while this is
 running — opening a browser to `http://<the-pi>:7890` lets you edit
@@ -324,7 +331,7 @@ web-daw/
   frontend/            static frontend, no build step
     js/api.js, ws.js, audio-engine.js, waveform.js, midi.js, timeline.js, mixer.js, app.js
   demo/                static GitHub Pages build (see "Live demo" above)
-  deploy/              systemd unit + install script (see "Running as a boot service" above)
+  deploy/              install.sh: one-step boot-service installer (see "Running as a boot service" above)
   projects/            per-project JSON + copied audio files
   certs/               self-signed HTTPS cert for Web MIDI
   test/                protocol unit tests

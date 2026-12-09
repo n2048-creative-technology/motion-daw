@@ -109,8 +109,10 @@ If Connect still says "Permission denied", the message tells you which of
 the two situations you're in: not in the group yet, or in it but the
 server was started from an older session.
 
-A systemd service (below) picks up group membership by itself whenever it
-starts, so no logout is needed for it.
+The boot service installed by `sudo bash deploy/install.sh` adds the
+account to the group itself, and picks it up every time it starts, so no
+logout or reboot is needed for it (see
+[install-raspberry-pi.md](install-raspberry-pi.md#3-what-the-installer-changes)).
 
 ## 3. Link motion tracks to Nodes
 
@@ -152,14 +154,22 @@ position.
 The playback service runs inside the server, not in a browser, and its
 on/off state is saved: a server that restarts while the service was
 running resumes it, connecting the project's Master and audio output.
-To survive a reboot the server itself has to start at boot. See the
-README's "Running as a boot service": `bash
-deploy/install-user-service.sh` on a desktop or laptop, the system unit
-on a dedicated machine. Hardware points:
+To survive a reboot the server itself has to start at boot:
 
-- The service's user must be in the serial group (see above). For the
-  user service, **reboot** after the `usermod`: systemd's user manager
-  keeps the groups it started with and, with lingering, outlives logouts.
+```bash
+sudo bash deploy/install.sh
+```
+
+This installs the dependencies, sets the serial/audio permissions, and
+enables the systemd service. On a Raspberry Pi 5, follow
+[install-raspberry-pi.md](install-raspberry-pi.md) from a blank SD card.
+Hardware points:
+
+- The service's user must be in the serial group (see above). The
+  installer adds it and the service gets it at its next start. Only the
+  per-user variant (`install-user-service.sh`) needs a **reboot** after the
+  `usermod`, because systemd's user manager keeps the groups it started
+  with.
 - Two server processes can't share the Master: run either the boot
   service or `npm start`, not both. (The installer refuses while
   something already listens on port 7890.)
