@@ -584,8 +584,18 @@ const serialLink = new SerialLink();
 // online if its last heartbeat (~1 s apart) is under NODE_ONLINE_MS old.
 const NODE_ONLINE_MS = 5000;
 const nodeTable = new Map(); // nodeId -> {id,x,y,relay,ageMs,online}
+// Is the connected board answering {"cmd":"list"} like a Master? A Node (or
+// any other device) doesn't, which is the usual sign the wrong port of two
+// identical-looking ESP32s was picked. null = connected, still waiting.
+let serialOpenedAt = 0;
+let lastNodesReplyAt = 0;
+function masterAnswering() {
+  if (!serialLink.isOpen) return null;
+  if (lastNodesReplyAt >= serialOpenedAt) return true;
+  return performance.now() - serialOpenedAt > 4000 ? false : null;
+}
 function publicNodes() {
-  return { connected: serialLink.isOpen, nodes: [...nodeTable.values()].sort((a, b) => a.id - b.id) };
+  return { connected: serialLink.isOpen, path: serialLink.path, masterAnswering: masterAnswering(), nodes: [...nodeTable.values()].sort((a, b) => a.id - b.id) };
 }
 
 // ---------------------------------------------------------------------------
@@ -730,7 +740,7 @@ app.post('/api/serial/disconnect', async (req, res) => {
 });
 
 app.get('/api/serial/status', (req, res) => {
-  res.json({ connected: serialLink.isOpen, path: serialLink.path, nodes: publicNodes().nodes });
+  res.json(publicNodes());
 });
 
 app.post('/api/serial/move', (req, res) => {
@@ -753,6 +763,7 @@ app.post('/api/serial/list', (req, res) => {
 
 serialLink.on('line', (parsed) => {
   if (parsed.kind === 'nodes') {
+    lastNodesReplyAt = performance.now();
     nodeTable.clear();
     for (const n of parsed.nodes) {
       if (!Number.isInteger(n.id)) continue;
@@ -773,6 +784,8 @@ serialLink.on('line', (parsed) => {
 });
 serialLink.on('error', (err) => broadcast({ type: 'serial_error', error: String(err) }));
 serialLink.on('open', (p) => {
+  serialOpenedAt = performance.now();
+  lastNodesReplyAt = 0;
   broadcast({ type: 'serial_open', path: p });
   try { serialLink.list(); } catch (e) { /* the 2 s poll retries */ }
 });
@@ -786,6 +799,8 @@ serialLink.on('close', () => {
 setInterval(() => {
   if (serialLink.isOpen) {
     try { serialLink.list(); } catch (e) { /* ignore */ }
+    // no reply at all: tell the GUIs (a reply broadcasts by itself)
+    if (masterAnswering() === false) broadcast({ type: 'nodes', ...publicNodes() });
   }
 }, 2000);
 

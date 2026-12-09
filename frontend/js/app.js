@@ -1480,8 +1480,13 @@
   async function refreshSerialPorts() {
     const ports = await Api.listSerialPorts();
     const sel = el('serialPortSelect');
-    sel.innerHTML = ports.map((p) => `<option value="${p.path}">${p.path}${p.manufacturer ? ' (' + p.manufacturer + ')' : ''}</option>`).join('')
-      || '<option value="">(no ports found)</option>';
+    const current = sel.value;
+    sel.innerHTML = ports.map((p) => {
+      const what = [p.manufacturer, p.serialNumber].filter(Boolean).join(' ');
+      const noAccess = p.accessible === false ? ` — no permission${p.group ? ` (group ${p.group})` : ''}` : '';
+      return `<option value="${escapeHtml(p.path)}">${escapeHtml(p.path)}${what ? ' (' + escapeHtml(what) + ')' : ''}${noAccess}</option>`;
+    }).join('') || '<option value="">(no ports found)</option>';
+    if (current && ports.some((p) => p.path === current)) sel.value = current;
   }
 
   // ---- Playback service (headless loop-playback for the installation-
@@ -1611,25 +1616,48 @@
     pill.title = status.audioError || '';
   }
 
+  let serialError = '';
   async function toggleSerialConnect() {
-    const status = await Api.serialStatus();
-    if (status.connected) {
-      await Api.serialDisconnect();
-    } else {
-      const path = el('serialPortSelect').value;
-      if (!path) { alert('No serial port selected'); return; }
-      await Api.serialConnect(path);
+    const btn = el('btnSerialConnect');
+    btn.disabled = true;
+    try {
+      const status = await Api.serialStatus();
+      if (status.connected) {
+        await Api.serialDisconnect();
+        serialError = '';
+      } else {
+        const path = el('serialPortSelect').value;
+        if (!path) { serialError = 'No serial port selected.'; return; }
+        btn.textContent = 'Connecting…';
+        await Api.serialConnect(path);
+        serialError = '';
+      }
+    } catch (e) {
+      serialError = `Couldn't connect: ${e.message}`; // used to fail silently
+    } finally {
+      btn.disabled = false;
+      await refreshSerialStatusUi().catch(() => {});
     }
-    await refreshSerialStatusUi();
+  }
+
+  function renderSerialStatus(status) {
+    const pill = el('serialStatus');
+    const notMaster = status.connected && status.masterAnswering === false;
+    pill.textContent = status.connected ? `serial: ${status.path}${notMaster ? ' ⚠' : ''}` : (serialError ? 'serial: ⚠ failed' : 'serial: offline');
+    pill.title = notMaster ? 'Connected, but the board is not answering like a Master' : serialError;
+    pill.classList.toggle('online', status.connected && !notMaster);
+    pill.classList.toggle('offline', !status.connected || notMaster);
+    el('btnSerialConnect').textContent = status.connected ? 'Disconnect' : 'Connect';
+    const msg = notMaster
+      ? `Connected to ${status.path}, but it doesn't answer the node-list request like a Master does. If you have a Master and a Node plugged in, this is probably the Node: disconnect and pick the other port. (Also check the board is set to Master in its Settings → Network.)`
+      : serialError;
+    const box = el('serialMessage');
+    box.textContent = msg;
+    box.style.display = msg ? '' : 'none';
   }
 
   async function refreshSerialStatusUi() {
-    const status = await Api.serialStatus();
-    const pill = el('serialStatus');
-    pill.textContent = status.connected ? `serial: ${status.path}` : 'serial: offline';
-    pill.classList.toggle('online', status.connected);
-    pill.classList.toggle('offline', !status.connected);
-    el('btnSerialConnect').textContent = status.connected ? 'Disconnect' : 'Connect';
+    renderSerialStatus(await Api.serialStatus());
   }
 
   // ---- Audio file add/replace ----
@@ -2000,7 +2028,7 @@
       if (transportState.recordingTracks.length === 0) return;
       for (const trackId of transportState.recordingTracks) renderRecActivity(trackId);
     }, 150);
-    Ws.on('nodes', (msg) => Timeline.setHardwareNodes(msg));
+    Ws.on('nodes', (msg) => { Timeline.setHardwareNodes(msg); renderSerialStatus(msg); });
     // Another connected client (or this one, via its own POST response —
     // harmless no-op double-reload in that case) reverted the project to
     // its snapshot; reload so this client's view matches the new live state.

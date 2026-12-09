@@ -175,6 +175,17 @@ Without them, audio-output-device listing returns empty and the
 headless service simply runs motion-only, same as before this feature
 existed — no hard failure.
 
+**Connecting the ESP32 Master:** plug it in over USB, then 🎛 MIDI/HW →
+⟳ → pick its port → Connect. The server's user needs permission to open
+serial ports: on Arch-based systems they belong to the `uucp` group, on
+Debian/Raspberry Pi OS to `dialout`. If Connect reports "Permission
+denied", run the command it shows (`sudo usermod -aG <group> $USER`),
+log out and back in, and restart the server. The port list marks ports
+the server can't open. With several ESP32s plugged in (a Master plus a
+Node on USB, say), they look alike: the list shows each one's serial
+number, and if the board you connected doesn't answer the node-list
+request within ~4 s, the GUI warns that it's probably not the Master.
+
 ## Testing without hardware: virtual ESP32 + monitor
 
 To check that fader moves and automation really leave this machine over

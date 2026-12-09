@@ -30,20 +30,49 @@ class SerialLink extends EventEmitter {
   }
 
   /** List serial ports that look like USB-CDC devices (ESP32 boards show up this way). */
+  // Can this process open the port? If not, which group owns it — e.g.
+  // 'uucp' on Arch, 'dialout' on Debian/Raspberry Pi OS — for the fix hint.
+  static access(path) {
+    try {
+      fs.accessSync(path, fs.constants.R_OK | fs.constants.W_OK);
+      return { accessible: true, group: null };
+    } catch (e) {
+      let group = null;
+      try {
+        const gid = fs.statSync(path).gid;
+        const line = fs.readFileSync('/etc/group', 'utf8').split('\n').find((l) => l.split(':')[2] === String(gid));
+        group = line ? line.split(':')[0] : String(gid);
+      } catch (e2) { /* unknown */ }
+      return { accessible: false, group };
+    }
+  }
+
+  static permissionHint(path) {
+    const { group } = SerialLink.access(path);
+    const user = require('os').userInfo().username;
+    return group
+      ? `Permission denied opening ${path}: it belongs to the "${group}" group and the server runs as "${user}", who isn't in it. Fix once: sudo usermod -aG ${group} ${user} — then log out and back in (or reboot) and restart the server.`
+      : `Permission denied opening ${path}: the server's user ("${user}") can't read/write it.`;
+  }
+
   static async listPorts() {
     const { SerialPort } = require('serialport');
     const ports = await SerialPort.list();
-    const list = ports.map((p) => ({
-      path: p.path,
-      manufacturer: p.manufacturer || null,
-      vendorId: p.vendorId || null,
-      productId: p.productId || null,
-      serialNumber: p.serialNumber || null,
-    }));
+    const list = ports
+      // the 32 legacy /dev/ttyS* UARTs with nothing attached are just noise
+      .filter((p) => !(/^\/dev\/ttyS\d+$/.test(p.path) && !p.manufacturer && !p.vendorId))
+      .map((p) => ({
+        path: p.path,
+        manufacturer: p.manufacturer || null,
+        vendorId: p.vendorId || null,
+        productId: p.productId || null,
+        serialNumber: p.serialNumber || null,
+        ...SerialLink.access(p.path),
+      }));
     // tools/virtual-esp32.js (a fake Master + monitor on a PTY) — listed
     // only while it's running; PTYs never appear in SerialPort.list().
     if (fs.existsSync(VIRTUAL_PORT_PATH)) {
-      list.unshift({ path: VIRTUAL_PORT_PATH, manufacturer: 'Virtual ESP32 — tools/virtual-esp32.js', vendorId: null, productId: null, serialNumber: null });
+      list.unshift({ path: VIRTUAL_PORT_PATH, manufacturer: 'Virtual ESP32 — tools/virtual-esp32.js', vendorId: null, productId: null, serialNumber: null, accessible: true, group: null });
     }
     return list;
   }
@@ -57,10 +86,18 @@ class SerialLink extends EventEmitter {
     this.port.on('data', (chunk) => this._onData(chunk));
     this.port.on('error', (err) => this.emit('error', err));
     this.port.on('close', () => this.emit('close'));
-    await new Promise((resolve, reject) => {
-      this.port.once('open', resolve);
-      this.port.once('error', reject);
-    });
+    try {
+      await new Promise((resolve, reject) => {
+        this.port.once('open', resolve);
+        this.port.once('error', reject);
+      });
+    } catch (e) {
+      // don't keep reporting the port we failed to open as ours
+      this.port = null;
+      this.path = null;
+      if (/permission denied|EACCES/i.test(String(e && e.message))) throw new Error(SerialLink.permissionHint(path));
+      throw e;
+    }
     this.emit('open', path);
   }
 

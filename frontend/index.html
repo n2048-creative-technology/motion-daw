@@ -140,6 +140,9 @@
       <select id="serialPortSelect"></select>
       <button id="btnSerialRefresh">⟳</button>
       <button id="btnSerialConnect">Connect</button>
+      <!-- why Connect failed (e.g. no permission on the port), or that the
+           connected board isn't answering like a Master -->
+      <div id="serialMessage" style="display:none;flex-basis:100%;font-size:12px;line-height:1.4;color:var(--danger, #e66);white-space:normal"></div>
 
       <button id="btnMidiRequest">Enable Web MIDI</button>
       <button id="btnMidiRescan">⟳ devices</button>
