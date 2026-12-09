@@ -794,7 +794,7 @@ const Timeline = (() => {
         const canvas = marqueeDrag.pendingAddCanvas;
         const t = Math.max(0, xToTime(marqueeDrag.pendingAddX));
         const v = yToValue(marqueeDrag.pendingAddY, track, canvas.height);
-        const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'linear' };
+        const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'ease' };
         track.curve.points.push(point);
         track.curve.points.sort((a, b) => a.t - b.t);
         drawMotionCurve(canvas, track);
@@ -861,7 +861,7 @@ const Timeline = (() => {
           const canvas = marqueeDrag.pendingAddCanvas;
           const t = Math.max(0, xToTime(marqueeDrag.pendingAddX));
           const v = yToValue(marqueeDrag.pendingAddY, track, canvas.height);
-          const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'linear' };
+          const point = { id: 'local_' + Math.random().toString(36).slice(2), t, v, interp: track.curve.defaultInterp || 'ease' };
           track.curve.points.push(point);
           track.curve.points.sort((a, b) => a.t - b.t);
           drawMotionCurve(canvas, track);
@@ -1548,7 +1548,7 @@ const Timeline = (() => {
         const next = pts[i + 1];
         const nx = timeToX(next.t);
         const ny = valueToY(next.v, track, h);
-        const interp = pts[i].interp || track.curve.defaultInterp || 'linear';
+        const interp = pts[i].interp || track.curve.defaultInterp || 'ease';
         if (interp === 'step') {
           ctx.lineTo(nx, y);
           ctx.lineTo(nx, ny);
@@ -1832,7 +1832,7 @@ const Timeline = (() => {
     window.openModal('pointEditor');
     document.getElementById('peTime').value = point.t.toFixed(3);
     document.getElementById('peValue').value = point.v.toFixed(2);
-    document.getElementById('peInterp').value = point.interp || 'linear';
+    document.getElementById('peInterp').value = point.interp || 'ease';
 
     document.getElementById('peApply').onclick = () => {
       point.t = Number(document.getElementById('peTime').value);

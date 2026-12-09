@@ -33,8 +33,9 @@ editing/monitoring.
 - **Sample-locked audio playback** via the Web Audio API — every
   clip scheduled against one shared `AudioContext`.
 - **Point-and-click curve editing** — drag to add/move points,
-  double-click/tap to open an exact editor, marquee-select, linear/
-  step/ease interpolation.
+  double-click/tap to open an exact editor, marquee-select, ease
+  (default for new points)/linear/step interpolation; recorded
+  automation is stored as linear.
 - **Live MIDI-fader recording** — bind a controller to a track
   (Learn MIDI), arm + record: moving the fader during playback writes
   new automation in real time, tape-style (only the span actually

@@ -494,7 +494,7 @@ app.post('/api/projects/:id/motion-tracks/:trackId/points', (req, res) => {
       id: uuidv4(),
       t: Number(req.body.t),
       v: Number(req.body.v),
-      interp: req.body.interp || track.curve.defaultInterp || 'linear',
+      interp: req.body.interp || track.curve.defaultInterp || 'ease',
     };
     track.curve.points.push(point);
     track.curve.points.sort((a, b) => a.t - b.t);

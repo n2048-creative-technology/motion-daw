@@ -147,7 +147,7 @@
         id: `live_${i}_${Math.round(s.t * 1000)}`,
         t: s.t,
         v: s.v,
-        interp: track.curve.defaultInterp || 'linear',
+        interp: 'linear', // recorded samples, as the server saves them
       }));
       track.curve.points = [...before, ...newPts, ...ahead].sort((a, b) => a.t - b.t);
       const canvas = Timeline.getMotionCanvas(trackId);
@@ -215,7 +215,7 @@
       if (t >= a.t && t <= b.t) {
         const span = b.t - a.t;
         const frac = span === 0 ? 0 : (t - a.t) / span;
-        const interp = a.interp || curve.defaultInterp || 'linear';
+        const interp = a.interp || curve.defaultInterp || 'ease';
         if (interp === 'step') return a.v;
         if (interp === 'ease') { const e = 0.5 - 0.5 * Math.cos(Math.PI * frac); return a.v + (b.v - a.v) * e; }
         return a.v + (b.v - a.v) * frac;

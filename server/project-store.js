@@ -34,7 +34,7 @@
  *     hardwareTarget: {nodeId, axis} | null,     // axis: 'x' | 'y' | 'relay'
  *     curve: {
  *       points: [{id, t, v, interp}],  // interp = interpolation to the NEXT point: 'linear'|'ease'|'step'
- *       defaultInterp: 'linear'
+ *       defaultInterp: 'ease'   // for newly added points ('ease' since the 2026-12 default change)
  *     }
  *   }]
  * }
@@ -160,7 +160,7 @@ function writeCsvExport(doc) {
     for (const p of pts) {
       rows.push([
         csvCell(track.name), csvCell(track.id), csvCell(p.t), csvCell(p.v),
-        csvCell(p.interp || track.curve.defaultInterp || 'linear'), csvCell(nodeId), csvCell(axis),
+        csvCell(p.interp || track.curve.defaultInterp || 'ease'), csvCell(nodeId), csvCell(axis),
       ].join(','));
     }
   }
@@ -221,6 +221,7 @@ function loadProject(id) {
   const doc = JSON.parse(fs.readFileSync(p, 'utf8'));
   migrateAudioTracksToClips(doc);
   migrateAudioOutputMapping(doc);
+  migrateDefaultInterp(doc);
   return doc;
 }
 
@@ -235,6 +236,19 @@ function loadProject(id) {
 // "explicitly unmapped". Idempotent and non-destructive — a project that
 // already has these fields (including a real non-null mapping) is left
 // completely untouched.
+// Default interpolation became 'ease' (was 'linear'). Tracks only ever got
+// 'linear' from the old hardcoded default (no UI sets it), so switch them
+// once; existing points keep their own interp, only new points change.
+// doc.easeDefault marks the migration as done so a later explicit
+// 'linear' (via the REST API) is never overwritten.
+function migrateDefaultInterp(doc) {
+  if (doc.easeDefault) return;
+  for (const track of doc.motionTracks || []) {
+    if (track.curve && (!track.curve.defaultInterp || track.curve.defaultInterp === 'linear')) track.curve.defaultInterp = 'ease';
+  }
+  doc.easeDefault = true;
+}
+
 function migrateAudioOutputMapping(doc) {
   if (!('audioOutput' in doc)) doc.audioOutput = null;
   for (const track of doc.audioTracks || []) {
@@ -663,7 +677,7 @@ function addMotionTrack(doc, { name, color, min, max }) {
     // of whether it is currently armed to record.
     armed: false,
     muted: false,
-    curve: { points: [], defaultInterp: 'linear' },
+    curve: { points: [], defaultInterp: 'ease' },
   };
   doc.motionTracks.push(track);
   return track;

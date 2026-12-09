@@ -28,7 +28,7 @@ function evaluateCurve(curve, t) {
     if (t >= a.t && t <= b.t) {
       const span = b.t - a.t;
       const frac = span === 0 ? 0 : (t - a.t) / span;
-      const interp = a.interp || curve.defaultInterp || 'linear';
+      const interp = a.interp || curve.defaultInterp || 'ease';
       switch (interp) {
         case 'step':
           return a.v;
