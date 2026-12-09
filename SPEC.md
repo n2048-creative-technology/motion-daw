@@ -155,9 +155,19 @@ everything else works over plain HTTP.
   dblclick at all).
 - **Clip — double-tap**: opens "Clip info" modal (same
   `lastClipTapId`/`lastClipTapTimeMs` pattern).
-- **Pinch**: zooms anchored at the pinch midpoint; distinguished from
-  a two-finger pure-pan by whether the two-finger distance changes
-  significantly during the gesture.
+- **Two-finger drag** anywhere over the timeline (ruler, track names
+  or any lane): pans in both directions, following the fingers'
+  midpoint. The second finger cancels whatever the first one had
+  started (point drag, marquee, clip move, ruler punch-drag) and puts
+  back anything it had already moved, since two fingers rarely land in
+  the same instant.
+- **Pinch**: zooms anchored at the pinch midpoint. It only starts once
+  the finger spacing has changed by more than 10% (`PINCH_ENGAGE`), so a
+  two-finger drag never jitters the zoom. The direction of the line
+  between the fingers when the pinch starts picks the axis for the
+  whole gesture: side by side zooms time (`pxPerSec`), one above the
+  other zooms track height (`vZoomFactor`, within the slider's
+  0.4–1 range), diagonal zooms both. Panning continues during a pinch.
 - **One-finger drag on empty lane space**: marquee-select (same as
   mouse).
 - **Mixer faders**: usable via touch as a "virtual MIDI controller"

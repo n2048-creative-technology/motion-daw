@@ -268,6 +268,14 @@ button.danger:hover { background: #712828; }
    curve/waveform content by exactly one head-column width at every
    scroll position. See timeline.js's TRACK_HEAD_WIDTH constant — keep
    this margin in sync with .track-head's width below if that ever changes. */
+/* Opaque block pinned to the top-left corner (above the track-head
+   column, left of the ruler). Without it, scrolling horizontally slid
+   the ruler into that corner and it showed above the track names; the
+   corner now covers it, the way a spreadsheet's corner cell covers
+   its frozen row and column headers. margin-bottom cancels its own
+   height so the ruler stays on the same line. Height = the ruler
+   canvas's 28px + its 1px border-bottom. */
+#rulerCorner { position: sticky; top: 0; left: 0; z-index: 6; width: 180px; height: 29px; margin-bottom: -29px; box-sizing: border-box; background: var(--bg2); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
 #rulerCanvas { position: sticky; top: 0; z-index: 5; background: var(--bg2); border-bottom: 1px solid var(--border); display: block; margin-left: 180px; touch-action: none; }
 
 /* The hand-rolled #rulerScrollThumbTrack/#rulerScrollThumb overlay that

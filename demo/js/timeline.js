@@ -120,6 +120,10 @@ const Timeline = (() => {
   // local coordinates would only ever make sense within the one canvas
   // the mousedown originated on.
   let marqueeDrag = null; // {trackId, canvas, startClientX, startClientY, moved, candidateT, candidateV}
+  // Set by a motion lane's touchstart while one finger holds a point:
+  // undoes that drag. Called when a second finger lands (see
+  // abortOneFingerEdits() in init()).
+  let abortPointTouch = null;
 
   // ---- Touch-only multi-select toggle (see app.js's #btnTouchMultiSelect
   // wiring + the header comment there for the full rationale). iPads have
@@ -422,51 +426,142 @@ const Timeline = (() => {
     function twoFingerDist(touches) {
       return Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY);
     }
+    // Two fingers rarely land in the same instant: the first one has
+    // usually already started a one-finger edit (point drag, marquee,
+    // clip move, ruler punch-drag) by the time the second arrives.
+    // Cancel all of them when the gesture becomes a two-finger pan, and
+    // put back anything they had already moved, so a sideways swipe
+    // never adds, moves or selects anything.
+    function abortOneFingerEdits() {
+      if (abortPointTouch) { abortPointTouch(); abortPointTouch = null; }
+      if (marqueeDrag) { marqueeDrag = null; hideMarqueeOverlay(); }
+      rulerDrag = null;
+      if (clipDrag) {
+        const { trackId, clipId, originalStartTime } = clipDrag;
+        clipDrag = null;
+        const track = (project && project.audioTracks || []).find((t) => t.id === trackId);
+        const clip = track && (track.clips || []).find((c) => c.id === clipId);
+        if (clip && clip.startTime !== originalStartTime) {
+          clip.startTime = originalStartTime;
+          redrawClipPosition(track, clip);
+          notifyPreview('clip', track.id, { clipId: clip.id, startTime: originalStartTime });
+        }
+      }
+    }
+    // How much the finger spacing must change (fraction of the starting
+    // spacing) before a two-finger gesture also zooms. Below it, the
+    // gesture only pans, so a sideways swipe doesn't jitter the zoom.
+    const PINCH_ENGAGE = 0.1;
     scrollEl().addEventListener('touchstart', (e) => {
       if (e.touches.length !== 2) { panDrag = null; return; }
       e.preventDefault();
+      abortOneFingerEdits();
       panDrag = {
         startScrollLeft: scrollEl().scrollLeft,
+        startScrollTop: scrollEl().scrollTop,
         startX: twoFingerMidX(e.touches),
+        startY: (e.touches[0].clientY + e.touches[1].clientY) / 2,
         startDist: twoFingerDist(e.touches),
+        pinching: false,
       };
+      // A touch's move/end events go to the element it STARTED on. A
+      // zoom step re-renders the track rows, which detaches that
+      // element from the page, and events on a detached element never
+      // bubble up to #timelineScroll -- so a pinch (or pan) that began
+      // over a track used to stop after its first zoom step. Listening
+      // on the touched elements themselves keeps the gesture alive.
+      // (A move can arrive once per target; both handlers are safe to
+      // run twice: the pan is absolute and the zoom re-baselines.)
+      watchPanTargets(e.touches);
     }, { passive: false });
-    scrollEl().addEventListener('touchmove', (e) => {
+    let panTargets = [];
+    function watchPanTargets(touches) {
+      unwatchPanTargets();
+      panTargets = [...new Set([...touches].map((t) => t.target))];
+      for (const t of panTargets) {
+        t.addEventListener('touchmove', onPanTouchMove, { passive: false });
+        t.addEventListener('touchend', endPanDrag);
+        t.addEventListener('touchcancel', endPanDrag);
+      }
+    }
+    function unwatchPanTargets() {
+      for (const t of panTargets) {
+        t.removeEventListener('touchmove', onPanTouchMove, { passive: false });
+        t.removeEventListener('touchend', endPanDrag);
+        t.removeEventListener('touchcancel', endPanDrag);
+      }
+      panTargets = [];
+    }
+    // Vertical counterpart of zoomAnchored(): changes vZoomFactor (track
+    // heights) and keeps the content under `anchorClientY` where it is.
+    // Track heights don't all scale by the same rule (heads have a
+    // floor, see headScale()), so the anchor is kept by the ratio of the
+    // whole track stack's height before and after -- close enough that
+    // the row under the fingers stays under them.
+    function vZoomAnchored(factor, anchorClientY) {
+      const se = scrollEl();
+      const newV = Math.max(VZOOM_MIN, Math.min(VZOOM_MAX, vZoomFactor * factor));
+      if (newV === vZoomFactor) return;
+      const tc = container();
+      const anchorY = anchorClientY - tc.getBoundingClientRect().top;
+      const oldH = tc.offsetHeight || 1;
+      const oldScrollTop = se.scrollTop;
+      vZoomFactor = newV;
+      render();
+      const ratio = tc.offsetHeight / oldH;
+      se.scrollTop = Math.max(0, oldScrollTop + anchorY * (ratio - 1));
+      const vZoomRangeEl = document.getElementById('vZoomRange');
+      if (vZoomRangeEl) vZoomRangeEl.value = vZoomFactor;
+      notifyViewStateChange();
+    }
+    // Two-finger gesture over the timeline:
+    //   - drag (spacing roughly constant): pans in BOTH directions, the
+    //     timeline following the fingers' midpoint.
+    //   - pinch (spacing changes by more than PINCH_ENGAGE): zooms. The
+    //     direction of the line between the fingers when the pinch
+    //     starts picks the axis, and stays locked for the gesture:
+    //     side by side -> time zoom, one above the other -> track-height
+    //     zoom, diagonal -> both. Panning continues during a pinch.
+    const PINCH_MIN_SPAN = 30; // px; floors a near-zero span so its ratio isn't noise
+    function onPanTouchMove(e) {
       if (!panDrag || e.touches.length !== 2) return;
       e.preventDefault();
-      // Pinch vs. pan disambiguation: a real pinch changes the distance
-      // between the two touches substantially; a real pan keeps that
-      // distance roughly constant while the midpoint moves. Both can
-      // drift a little during any real two-finger gesture, so this
-      // isn't an either/or branch -- BOTH are applied every move event,
-      // in proportion to how much each actually changed. In practice
-      // that means a "pure" pinch (midpoint barely moves) zooms with
-      // negligible panning, and a "pure" pan (distance barely changes)
-      // pans with negligible zooming -- exactly the blended behavior
-      // every touch-zoom UI (Maps, Photos, Figma on iPad) has, rather
-      // than forcing the user to hold perfectly still on one axis.
-      const midX = twoFingerMidX(e.touches);
+      const t0 = e.touches[0], t1 = e.touches[1];
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
       const dist = twoFingerDist(e.touches);
-      if (panDrag.startDist > 10) {
-        const factor = dist / panDrag.startDist;
-        if (Math.abs(factor - 1) > 0.01) {
-          zoomAnchored(factor, midX);
-          // zoomAnchored() already adjusted scrollLeft for the zoom
-          // itself. The pan line right below computes an ABSOLUTE
-          // scrollLeft from the gesture's ORIGINAL start* baseline
-          // (not an incremental per-event delta) -- re-baseline
-          // startScrollLeft AND startX (and startDist) to the
-          // POST-zoom state so that formula's "displacement since
-          // gesture start" resets to zero for this event instead of
-          // discarding what zoomAnchored() just did.
+      const spanX = Math.max(PINCH_MIN_SPAN, Math.abs(t0.clientX - t1.clientX));
+      const spanY = Math.max(PINCH_MIN_SPAN, Math.abs(t0.clientY - t1.clientY));
+      if (!panDrag.pinching && panDrag.startDist > 10 && Math.abs(dist / panDrag.startDist - 1) > PINCH_ENGAGE) {
+        panDrag.pinching = true;
+        const dx = Math.abs(t0.clientX - t1.clientX), dy = Math.abs(t0.clientY - t1.clientY);
+        panDrag.zoomX = dx >= dy * 0.5;
+        panDrag.zoomY = dy >= dx * 0.5;
+        // zoom starts from here, without a jump
+        panDrag.startSpanX = spanX;
+        panDrag.startSpanY = spanY;
+      }
+      if (panDrag.pinching) {
+        const fx = panDrag.zoomX ? spanX / panDrag.startSpanX : 1;
+        const fy = panDrag.zoomY ? spanY / panDrag.startSpanY : 1;
+        let zoomed = false;
+        if (Math.abs(fx - 1) > 0.01) { zoomAnchored(fx, midX); panDrag.startSpanX = spanX; zoomed = true; }
+        if (Math.abs(fy - 1) > 0.01) { vZoomAnchored(fy, midY); panDrag.startSpanY = spanY; zoomed = true; }
+        if (zoomed) {
+          // The zoom functions already moved the scroll position to
+          // keep the anchor in place. The pan lines below are ABSOLUTE
+          // (offset from the gesture's start), so re-baseline them to
+          // the post-zoom state instead of undoing the zoom's scroll.
           panDrag.startScrollLeft = scrollEl().scrollLeft;
+          panDrag.startScrollTop = scrollEl().scrollTop;
           panDrag.startX = midX;
-          panDrag.startDist = dist;
+          panDrag.startY = midY;
         }
       }
       scrollEl().scrollLeft = panDrag.startScrollLeft - (midX - panDrag.startX);
-    }, { passive: false });
-    function endPanDrag() { panDrag = null; }
+      scrollEl().scrollTop = panDrag.startScrollTop - (midY - panDrag.startY);
+    }
+    function endPanDrag() { panDrag = null; unwatchPanTargets(); }
     scrollEl().addEventListener('touchend', endPanDrag);
     scrollEl().addEventListener('touchcancel', endPanDrag);
 
@@ -1759,7 +1854,11 @@ const Timeline = (() => {
       // scrollEl() touchstart/touchmove pair) — back off entirely so a
       // pan gesture that happens to start over a canvas doesn't ALSO
       // register as a point-add/drag using the first finger's position.
-      if (e.touches.length >= 2) { dragState = null; pendingAdd = null; return; }
+      // abortOneFingerEdits() (on #timelineScroll, which this event
+      // bubbles to next) clears this lane's drag and puts back a point
+      // the first finger had already moved; clearing dragState here
+      // first would lose the point's original position.
+      if (e.touches.length >= 2) return;
       const touch = e.touches[0];
       if (!touch) return;
       e.preventDefault();
@@ -1769,7 +1868,20 @@ const Timeline = (() => {
       const hit = findPointNear(track, x, y, canvas.height);
       if (hit) {
         dragState = { point: hit, moved: false };
+        const origT = hit.t, origV = hit.v;
+        abortPointTouch = () => {
+          if (dragState && dragState.moved) {
+            dragState.point.t = origT;
+            dragState.point.v = origV;
+            track.curve.points.sort((a, b) => a.t - b.t);
+            drawMotionCurve(canvas, track);
+            notifyPreview('points', track.id, track.curve.points);
+          }
+          dragState = null;
+          pendingAdd = null;
+        };
       } else {
+        abortPointTouch = null;
         pendingAdd = { x, y };
         marqueeDrag = { startClientX: touch.clientX, startClientY: touch.clientY, moved: false, pendingAddTrack: track, pendingAddCanvas: canvas, pendingAddX: x, pendingAddY: y };
       }
@@ -1777,6 +1889,7 @@ const Timeline = (() => {
 
     canvas.addEventListener('touchmove', (e) => {
       if (!dragState) return; // empty-space drags (marquee) are handled by the global touchmove in init()
+      if (e.touches.length >= 2) return; // a two-finger pan took over (abortOneFingerEdits)
       const touch = e.touches[0];
       if (!touch) return;
       e.preventDefault();

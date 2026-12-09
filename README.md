@@ -29,7 +29,10 @@ editing/monitoring.
 - **Multitrack timeline** — any number of audio tracks (multiple
   waveform clips each) alongside motion/automation tracks (own
   min/max range, color, editable curve), scrollable/zoomable canvas
-  timeline with a shared playhead.
+  timeline with a shared playhead. On an iPad, drag with two fingers
+  anywhere over the tracks to scroll in any direction; pinch with the
+  fingers side by side to zoom time, one above the other to change
+  track height.
 - **Sample-locked audio playback** via the Web Audio API — every
   clip scheduled against one shared `AudioContext`.
 - **Point-and-click curve editing** — drag to add/move points,
