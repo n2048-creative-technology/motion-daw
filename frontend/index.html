@@ -217,7 +217,7 @@
       <label>Name <input id="teName" type="text" /></label>
       <label>Color <input id="teColor" type="color" /></label>
       <div class="row" style="align-items:center;gap:8px">
-        <button id="teAddMarker" title="Add a labelled marker on this track at the playhead (shortcut: M with the mouse over the track)">＋ Marker at playhead</button>
+        <button id="teAddMarker" title="Add a labelled marker on this track at the playhead (shortcut: M adds one under the mouse)">＋ Marker at playhead</button>
         <span style="font-size:11px;color:var(--text-dim)">Double-click a marker to rename, move or delete it.</span>
       </div>
       <!-- AUDIO-TRACK-ONLY: which real hardware channel (on the
@@ -416,7 +416,7 @@
         <tr><td style="padding:2px 10px 2px 0"><kbd>Space</kbd></td><td>Play / Stop toggle</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>Enter</kbd></td><td>Stop &amp; return to start</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>R</kbd></td><td>Toggle Record-arm</td></tr>
-        <tr><td style="padding:2px 10px 2px 0"><kbd>M</kbd></td><td>Add a marker at the playhead on the track under the mouse</td></tr>
+        <tr><td style="padding:2px 10px 2px 0"><kbd>M</kbd></td><td>Add a marker under the mouse (over a track's name: at the playhead)</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>Home</kbd></td><td>Go to start</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>End</kbd></td><td>Go to end</td></tr>
         <tr><td style="padding:2px 10px 2px 0"><kbd>←</kbd> / <kbd>→</kbd></td><td>Jog playhead 0.5s (keeps playing if currently playing)</td></tr>
@@ -448,7 +448,7 @@
       <div id="timelineToolbar">
         <button id="btnAddAudioTrack">+ Audio track</button>
         <button id="btnAddMotionTrack">+ Motion track</button>
-        <button id="btnAddMarker" title="Add a labelled marker at the playhead on a track (also: M with the mouse over a track)">⚑ Marker</button>
+        <button id="btnAddMarker" title="Add a labelled marker at the playhead on a track (also: M adds one under the mouse)">⚑ Marker</button>
         <span class="spacer"></span>
         <label>Zoom <input id="zoomRange" type="range" min="10" max="400" value="80" /></label>
         <label>Row height <input id="vZoomRange" type="range" min="0.4" max="1" step="0.05" value="1" /></label>

@@ -1254,8 +1254,7 @@ const Timeline = (() => {
     const row = document.createElement('div');
     row.className = 'track-row audio-track';
     row.dataset.trackId = track.id;
-    row.addEventListener('mouseenter', () => { hoveredTrack = { kind: 'audio', id: track.id }; });
-    row.addEventListener('pointerdown', () => { hoveredTrack = { kind: 'audio', id: track.id }; }, true);
+    trackPointer(row, 'audio', track.id);
 
     const collapsed = isCollapsed(track.id);
     const headH = audioLaneHeight(collapsed);
@@ -1394,8 +1393,7 @@ const Timeline = (() => {
     const row = document.createElement('div');
     row.className = 'track-row motion-track';
     row.dataset.trackId = track.id;
-    row.addEventListener('mouseenter', () => { hoveredTrack = { kind: 'motion', id: track.id }; });
-    row.addEventListener('pointerdown', () => { hoveredTrack = { kind: 'motion', id: track.id }; }, true);
+    trackPointer(row, 'motion', track.id);
 
     const collapsed = isCollapsed(track.id);
     const headH = motionLaneHeight(collapsed);
@@ -2254,13 +2252,30 @@ const Timeline = (() => {
     onChange('marker-add', trackId, { kind, time: Math.max(0, time), label });
   }
 
-  // The track the pointer was last over, for the M shortcut.
-  let hoveredTrack = null;
-  function addMarkerAtPlayhead() {
-    if (!hoveredTrack || !project) return false;
+  // The track the pointer was last over (or touched), and the time under
+  // it when it's over the lane: M adds a marker there; the ⚑ Marker
+  // dialog preselects that track.
+  let hoveredTrack = null; // { kind, id, clientX, outside }
+  function trackPointer(row, kind, id) {
+    const update = (e) => { hoveredTrack = { kind, id, clientX: e.clientX, outside: false }; };
+    row.addEventListener('mousemove', update);
+    row.addEventListener('mouseenter', update);
+    row.addEventListener('mouseleave', () => { if (hoveredTrack && hoveredTrack.id === id) hoveredTrack = { ...hoveredTrack, outside: true }; });
+    row.addEventListener('pointerdown', update, true);
+  }
+  // M: a marker under the mouse (over a track's lane); with the mouse over
+  // a track's name area, at the playhead on that track. The time is worked
+  // out now, from the lane's current position, so scrolling or zooming
+  // with the mouse held still doesn't use a stale time.
+  function addMarkerAtPointer() {
+    if (!hoveredTrack || hoveredTrack.outside || !project) return false;
     const list = hoveredTrack.kind === 'audio' ? project.audioTracks : project.motionTracks;
     if (!(list || []).some((t) => t.id === hoveredTrack.id)) return false;
-    addMarker(hoveredTrack.kind, hoveredTrack.id, playheadSec);
+    const lane = container().querySelector(`.track-row[data-track-id="${hoveredTrack.id}"] .track-lane`);
+    const r = lane && lane.getBoundingClientRect();
+    const x = hoveredTrack.clientX;
+    const time = r && typeof x === 'number' && x >= r.left && x <= r.right ? Math.max(0, xToTime(x - r.left)) : playheadSec;
+    addMarker(hoveredTrack.kind, hoveredTrack.id, time);
     return true;
   }
 
@@ -2290,7 +2305,7 @@ const Timeline = (() => {
       const t = Number(time.value);
       if (!Number.isFinite(t) || t < 0) { alert('Time must be a number of seconds, 0 or more.'); return; }
       const [kind, trackId] = sel.value.split(':');
-      hoveredTrack = { kind, id: trackId };
+      hoveredTrack = { kind, id: trackId, clientX: null, outside: true }; // remembered for the next ⚑ dialog, not for M
       onChange('marker-add', trackId, { kind, time: t, label: label.value });
       window.closeAllModals();
     };
@@ -2359,7 +2374,7 @@ const Timeline = (() => {
     getMotionCanvas, setPunchRange, clearPunchRange, getPunchRange, fitAll,
     zoomSelected, zoomToTimeframe, getViewState, setViewState,
     selectAll, clearSelection, deleteSelected, getSelectedPoints, migratePointId,
-    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPlayhead, previewMarkerMove, openAddMarkerDialog,
+    isTouchMultiSelect, setTouchMultiSelect, refreshTrackEditModal, setHardwareNodes, addMarkerAtPointer, previewMarkerMove, openAddMarkerDialog,
     previewClipMove, previewMotionPoints,
     __debugDoubleTapState: () => ({ lastTapTrackId, lastTapPointId, lastTapTimeMs }),
   };

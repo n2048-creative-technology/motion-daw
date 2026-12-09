@@ -1092,8 +1092,8 @@
         break;
       case 'm':
       case 'M':
-        // marker at the playhead on the track under the mouse
-        if (Timeline.addMarkerAtPlayhead()) e.preventDefault();
+        // marker under the mouse (at the playhead if over a track's name)
+        if (Timeline.addMarkerAtPointer()) e.preventDefault();
         break;
       case 'Home':
         e.preventDefault();
