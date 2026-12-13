@@ -5,6 +5,7 @@ projects/audio/*/
 !projects/audio/.gitkeep
 certs/*.key
 certs/*.crt
+certs/*.bak
 *.log
 .DS_Store
 .scratch-rt/
