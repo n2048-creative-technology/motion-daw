@@ -10,7 +10,7 @@ before it, what it changes and why, and how to check and maintain it.
 
 ## 1. Prepare the Pi
 
-- **OS:** Raspberry Pi OS (64-bit), Bookworm or later. Use **Lite** for an
+- **OS:** Raspberry Pi OS (64-bit), Bookworm or later, or Ubuntu. Use **Lite** for an
   installation with no screen, or **Desktop** if a monitor is attached.
   Flash it with Raspberry Pi Imager and, in its settings, set the hostname
   (e.g. `motion-daw`), a user name and password, WiFi if needed, and
@@ -122,6 +122,57 @@ loop runs again with no browser open. The Master, the audio output and the
 running service are all remembered (see the README's "Running as a boot
 service").
 
+### 7.1 USB interface on a desktop system
+
+On Ubuntu Desktop or Pi OS Desktop, PipeWire owns the sound cards. The
+server then plays through PipeWire and reads the channel counts with
+`pactl`, which the installer adds.
+
+1. USB cards often start in stereo. Switch to the 7.1 profile, as the
+   desktop user (names differ per card; PipeWire normally remembers it):
+
+   ```bash
+   pactl list cards | grep -E "Name:|output:|pro-audio|Active Profile"
+   pactl set-card-profile <card name> output:analog-surround-71
+   pactl list sinks short      # should show "8ch"
+   ```
+2. In ⚙ Service → **Audio output**, pick the card under **System sound
+   server**. Its `hw:` entry stays blocked while PipeWire owns the card.
+3. Play a short sound on channels 1 to 8 in turn and note which jack it
+   comes out of. Surround channel order can differ from the jack order.
+
+PipeWire runs inside the user's session. If the Pi doesn't log in to the
+desktop by itself, start that session at boot with
+`sudo loginctl enable-linger <user>`, and check the sound after a reboot.
+
+### MIDI controllers: use the HTTPS address
+
+MIDI runs in the browser, so plug the controller into the computer that has
+the DAW open, not into the Pi. Browsers only allow it over HTTPS:
+
+1. In Chrome or Edge, open `https://<Pi's address>:7891`. Type the
+   `https://`; plain `http://` doesn't work on that port.
+2. At the certificate warning choose **Advanced → Proceed** (normally once
+   per browser).
+3. Turn on MIDI in the DAW and allow access when the browser asks.
+
+Safari and iPad browsers don't support Web MIDI.
+
+The certificate lists the Pi's addresses from when it was made, and the
+installer keeps an existing one. If the Pi's IP has changed, use
+`https://<hostname>.local:7891`, or make a new certificate (this restarts
+the server, so stop the motors first):
+
+```bash
+rm certs/tailscale.crt certs/tailscale.key
+sudo bash deploy/install.sh
+```
+
+### The Pi's own WiFi network
+
+To reach the DAW without an existing network, make the Pi an access point
+with a sign-in page: see [access-point.md](access-point.md).
+
 ## 5. Check, update, remove
 
 ```bash
@@ -138,6 +189,11 @@ Check that the running service has its groups (`dialout` is gid 20 and
 ```bash
 grep Groups /proc/$(systemctl show -p MainPID --value servo-web-daw)/status
 ```
+
+Restarting the service stops any motion and audio that's playing. If it says
+the unit isn't found, the server was started another way: use
+`systemctl --user restart servo-web-daw` for the one from
+`install-user-service.sh`, or Ctrl+C and `npm start` for one started by hand.
 
 **Update** after pulling new code. This reinstalls dependencies and
 restarts the service. Project data, the HTTPS certificate and any

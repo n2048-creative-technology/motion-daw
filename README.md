@@ -199,8 +199,9 @@ MIDI is captured **entirely in the browser** via the Web MIDI API
 hardware access at all.
 
 Multichannel hardware audio output (device enumeration + mixing +
-playback) needs `ffmpeg`, `ffprobe`, and `aplay` (alsa-utils) on PATH —
-all present by default on Raspberry Pi OS / most Debian-based distros.
+playback) needs `ffmpeg`, `ffprobe`, and `aplay` (alsa-utils) on PATH,
+plus `pactl` (pulseaudio-utils) on a system running PipeWire/PulseAudio.
+`deploy/install.sh` installs what's missing.
 Without them, audio-output-device listing returns empty and the
 headless service simply runs motion-only, same as before this feature
 existed — no hard failure.
@@ -340,7 +341,9 @@ output**, which follows whatever the desktop's default is. A
 headless Pi with no sound server lists and uses `hw:` devices directly,
 as before. If desktop audio has already vanished (only a virtual sink
 like "GNOME Network Displays" left), `systemctl --user restart
-wireplumber` brings the real output back.
+wireplumber` brings the real output back. Setting up a 7.1 USB card this
+way is covered in
+[docs/install-raspberry-pi.md](docs/install-raspberry-pi.md#71-usb-interface-on-a-desktop-system).
 
 ## Directory layout
 
@@ -359,6 +362,7 @@ web-daw/
     js/api.js, ws.js, audio-engine.js, waveform.js, midi.js, timeline.js, mixer.js, app.js
   demo/                static GitHub Pages build (see "Live demo" above)
   deploy/              install.sh: one-step boot-service installer (see "Running as a boot service" above)
+                       install-access-point.sh + captive-portal.js: the Pi as a WiFi access point (docs/access-point.md)
   projects/            per-project JSON + copied audio files
   certs/               self-signed HTTPS cert for Web MIDI
   test/                protocol unit tests

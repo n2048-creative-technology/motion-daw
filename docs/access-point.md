@@ -41,6 +41,18 @@ the button leads to a page with the address to open in the normal browser:
 A device stays signed in for 12 hours, or until the Pi restarts. The DAW is
 reachable without signing in; only the internet waits for it.
 
+## After a reboot
+
+The access point comes back by itself, with nobody logged in. The WiFi
+profile starts automatically, ahead of other saved networks, and the
+sign-in page runs as the `motion-daw-portal` service. Signed-in devices
+have to press the button again to get internet.
+
+```bash
+nmcli -f NAME,DEVICE,STATE connection show --active      # motion-daw-ap: activated
+systemctl is-active motion-daw-portal servo-web-daw      # active, twice
+```
+
 ## Network
 
 | | |
@@ -50,6 +62,18 @@ reachable without signing in; only the internet waits for it.
 | WiFi channel | 11 (2.4 GHz). The ESP32 boards use channel 1, so don't move it near that. `--channel 36 --country NL` uses 5 GHz instead. |
 
 Anyone with the WiFi password can open the DAW and move the motors.
+
+## How it works
+
+| Part | What it does |
+|---|---|
+| `motion-daw-ap` (NetworkManager profile) | The WiFi network, DHCP, DNS and NAT |
+| `/etc/NetworkManager/dnsmasq-shared.d/motion-daw-ap.conf` | Points the addresses that phones and laptops use to test a connection at the Pi, with or without an uplink |
+| `/etc/motion-daw-ap.nft` | Sends port 80 to the sign-in page and port 443 on the Pi to the DAW (7891), and blocks the internet until a device has signed in |
+| `motion-daw-portal` (`deploy/captive-portal.js`) | The sign-in page. Its button adds the device to the firewall's `released` list |
+
+The sign-in page is plain HTTP because the small sign-in windows may reject
+a self-signed certificate. The DAW behind it is HTTPS.
 
 ## Troubleshooting
 
