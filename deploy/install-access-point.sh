@@ -65,7 +65,9 @@ die()  { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 run()  { if [ "$DRY" = 1 ]; then printf '   [dry-run] %s\n' "$*"; else "$@"; fi; }
 write() { # write FILE MODE < text
   if [ "$DRY" = 1 ]; then printf '   [dry-run] write %s:\n' "$1"; sed 's/^/      /'
-  else mkdir -p "$(dirname "$1")"; install -m "$2" /dev/stdin "$1"; fi
+  else # not `install /dev/stdin`: Ubuntu's Rust coreutils can't read a pipe there
+    mkdir -p "$(dirname "$1")"; cat > "$1.new"; chmod "$2" "$1.new"; mv -f "$1.new" "$1"
+  fi
 }
 
 [ "$DRY" = 1 ] || [ "$(id -u)" -eq 0 ] || die "run it with sudo: sudo bash deploy/install-access-point.sh"
@@ -107,6 +109,14 @@ if [ -n "$ACTIVE" ] && [ "$ACTIVE" != "$CON" ]; then
   else
     warn "leaving WiFi '$ACTIVE'; reach this machine over ethernet or the access point from now on"
   fi
+fi
+# Another interface on the same subnet (typically ethernet set to "Shared to
+# other computers") would clash, and couldn't be the uplink either.
+CLASH="$(ip -4 -o addr show | awk -v i="$IFACE" -v n="${AP_IP%.*}." '$2 != i && index($4, n) == 1 {print $2; exit}')"
+if [ -n "$CLASH" ]; then
+  CLASH_CON="$(nmcli -g GENERAL.CONNECTION device show "$CLASH" 2>/dev/null || true)"
+  MSG="$CLASH already uses the access point's network (${AP_IP%.*}.x), connection '$CLASH_CON'. If that is the ethernet uplink, it's set to share instead of to connect. Fix: sudo nmcli connection modify '$CLASH_CON' ipv4.method auto ipv4.addresses '' && sudo nmcli connection up '$CLASH_CON'"
+  if [ "$DRY" = 1 ]; then warn "$MSG"; else die "$MSG"; fi
 fi
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
   warn "ufw is active and will block the access point until you run: sudo ufw allow in on $IFACE && sudo ufw route allow in on $IFACE"
