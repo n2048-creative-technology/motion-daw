@@ -287,6 +287,11 @@ account), `--port N`, `--dry-run`, `--uninstall`.
 permission is for and how to set them by hand, is covered step by step in
 [docs/install-raspberry-pi.md](docs/install-raspberry-pi.md).
 
+**The Pi as its own WiFi network:** `sudo bash
+deploy/install-access-point.sh` makes it an access point whose sign-in page
+leads to the DAW over HTTPS, with internet through ethernet when that's
+plugged in. See [docs/access-point.md](docs/access-point.md).
+
 `AUTOSTART_PROJECT_ID` and `AUTOSTART_SERIAL_PORT` in the unit are
 optional overrides: they force a project to loop and a port to use on
 every start, whatever was saved. Leave them out to use the saved state.
