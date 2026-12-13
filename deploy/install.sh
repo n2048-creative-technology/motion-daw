@@ -11,7 +11,8 @@
 #
 # What it does, in order (safe to run again after a `git pull`):
 #   1. Installs system packages: Node.js (>= 18), npm, ffmpeg (+ ffprobe),
-#      alsa-utils (aplay). Skips what's already there.
+#      alsa-utils (aplay), pactl (reads a desktop sound server's outputs).
+#      Skips what's already there.
 #   2. Runs `npm ci` in this checkout as the service account (serialport's
 #      native module has prebuilt arm64 binaries; build tools are installed
 #      only if it has to compile).
@@ -124,6 +125,11 @@ if [ -z "$NODE" ] || [ "$(node_major "$NODE")" -lt 18 ]; then need+=(nodejs npm)
 command -v ffmpeg  >/dev/null || need+=(ffmpeg)
 command -v ffprobe >/dev/null || need+=(ffmpeg)
 command -v aplay   >/dev/null || need+=(alsa-utils)
+# pactl: without it, cards owned by PipeWire/PulseAudio have no known channel
+# count and can't be selected. Only a client; it doesn't start a sound server.
+if ! command -v pactl >/dev/null; then
+  if [ "$PKG" = pacman ]; then need+=(libpulse); else need+=(pulseaudio-utils); fi
+fi
 command -v curl    >/dev/null || need+=(curl)
 mapfile -t need < <(printf '%s\n' "${need[@]}" | sort -u | sed '/^$/d')
 if [ ${#need[@]} -gt 0 ]; then

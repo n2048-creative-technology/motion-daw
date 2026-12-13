@@ -53,7 +53,7 @@ it prints the service status and the GUI address,
 
 | Step | What | Why |
 |---|---|---|
-| Packages | `nodejs` + `npm` (if Node < 18 or missing), `ffmpeg` (also provides `ffprobe`), `alsa-utils` (`aplay`), `curl` | Node runs the server. ffmpeg/ffprobe mix the audio. aplay lists and plays ALSA devices. Without ffmpeg/aplay the service still runs, motion-only. |
+| Packages | `nodejs` + `npm` (if Node < 18 or missing), `ffmpeg` (also provides `ffprobe`), `alsa-utils` (`aplay`), `pulseaudio-utils` (`pactl`; `libpulse` on Arch), `curl` | Node runs the server. ffmpeg/ffprobe mix the audio. aplay lists and plays ALSA devices. pactl reads the outputs and channel counts of a desktop's PipeWire/PulseAudio. Without ffmpeg/aplay the service still runs, motion-only. |
 | `npm ci --omit=dev` | `node_modules/`, as the service account | `serialport` has prebuilt arm64 binaries. If it ever has to compile, the script installs `build-essential` + `python3` and retries. |
 | Group `dialout` | `usermod -aG dialout <user>` (`uucp` on Arch) | `/dev/ttyACM*` belongs to `root:dialout`, mode 660. Without the group, Connect says "Permission denied". |
 | Group `audio` | `usermod -aG audio <user>` | `/dev/snd/*` belongs to `root:audio`. A desktop login grants access through logind, but a boot service has no login, so it needs the group to open `hw:` devices. |
@@ -75,7 +75,7 @@ The same steps without the script, for user `pi` and a checkout in
 `/home/pi/motion-daw`:
 
 ```bash
-sudo apt install -y nodejs npm ffmpeg alsa-utils
+sudo apt install -y nodejs npm ffmpeg alsa-utils pulseaudio-utils
 cd ~/motion-daw && npm ci --omit=dev
 sudo usermod -aG dialout,audio pi
 sudo tee /etc/systemd/system/servo-web-daw.service >/dev/null <<'EOF'
@@ -170,6 +170,8 @@ sudo bash deploy/install.sh --uninstall
 | `motion-daw.local` doesn't resolve | mDNS blocked, or a Windows PC without Bonjour | Use the IP the installer printed (`hostname -I` on the Pi). |
 | Connect says "Permission denied" | The service account isn't in `dialout` | `id <user>` should list it. Run the installer again, which adds it and restarts the service. |
 | Audio output list is empty | ffmpeg/alsa-utils missing, or no `audio` group | `aplay -l` as the service account. Run the installer again. |
+| "could not determine … channel count" on Pi OS Desktop | `pactl` is missing, so the server can't read PipeWire's outputs | `sudo apt install pulseaudio-utils` (or run the installer again), then pick the card under **System sound server**. |
+| A 7.1 USB card shows only 2 channels | PipeWire has it on a stereo profile | `pactl list cards` shows its profiles; then `pactl set-card-profile <card name> output:analog-surround-71`. |
 | No sound from HDMI | The monitor or amp is off, or HDMI audio wasn't chosen | Pick the HDMI device under ⚙ Service → Audio output. A Pi 5 has no analog jack. |
 | The ESP32 disconnects under load | Undervoltage | `vcgencmd get_throttled` shows a non-zero value. Use the 27 W supply. |
 | The service log says `serial NOT connected` after boot | The Master was never connected for this project, or it's unplugged | See [hardware-setup.md](hardware-setup.md#troubleshooting). |

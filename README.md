@@ -272,7 +272,7 @@ permissions included:
 sudo bash deploy/install.sh
 ```
 
-It installs what's missing (Node.js ≥ 18, ffmpeg, alsa-utils), runs
+It installs what's missing (Node.js ≥ 18, ffmpeg, alsa-utils, pactl), runs
 `npm ci`, puts the account you ran `sudo` from in the serial-port group
 (`dialout` on Raspberry Pi OS/Debian, `uucp` on Arch) and in `audio`,
 makes `projects/` writable for it, writes and enables
